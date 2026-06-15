@@ -7,6 +7,7 @@ SSO, or an admin token) — wired via the ``admin_token`` config and the
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -108,24 +109,42 @@ def build_admin_router(ctx) -> APIRouter:
             if not a.login or not a.login.strip():
                 raise HTTPException(status_code=400, detail="account login is required")
 
-        results = []
-        for a in req.accounts:
+        async def validate(a: NewAccount):
             login = a.login.strip()
             verdict = await ctx.validate_credential(
                 login=login, oauth_token=a.oauth_token, api_base=a.api_base)
+            return a, login, verdict
+
+        # Validation can spend up to the upstream timeout on token exchange and
+        # /models. Bound concurrency keeps batch imports responsive without
+        # flooding the upstream.
+        sem = asyncio.Semaphore(10)
+
+        async def bounded_validate(a: NewAccount):
+            async with sem:
+                return await validate(a)
+
+        results = []
+        for a, login, verdict in await asyncio.gather(
+            *(bounded_validate(a) for a in req.accounts)
+        ):
+            submitted_token = (a.oauth_token or "").strip()
             account_id, status = await ctx.repo.create_account(
-                login, (a.oauth_token or "").strip() or None,
+                login, submitted_token if verdict.valid else None,
                 plan=a.plan, api_base=a.api_base,
                 status=verdict.status, last_error=verdict.detail)
             # Report against the EFFECTIVE persisted status, which may differ from
             # the fresh verdict when the upsert preserved existing state (an idle
             # account re-submitted blank stays idle/usable; a bound account stays
-            # bound). ``last_error`` is only meaningful when not usable.
+            # bound). When the operator submitted a token, ``valid`` reports that
+            # token's validation result so a bad refresh is not masked by a still-
+            # usable existing account.
             usable = status in ("idle", "bound")
+            valid = verdict.valid if submitted_token else usable
             results.append({
                 "id": account_id, "login": login, "status": status,
-                "valid": usable,
-                "last_error": None if usable else verdict.detail})
+                "valid": valid,
+                "last_error": None if valid else verdict.detail})
         await ctx.sink.audit({"event": "accounts_created",
                               "logins": [r["login"] for r in results]})
         return {"accounts": results}

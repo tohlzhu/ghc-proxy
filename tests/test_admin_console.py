@@ -569,15 +569,23 @@ def test_create_account_returned_id_is_persisted_account():
 
 def test_recreate_existing_account_with_blank_credential_preserves_it():
     # regression: re-adding an existing account with a BLANK credential must NOT
-    # wipe the stored working credential or demote a healthy idle account.
+    # wipe the stored working credential/routing or demote a healthy idle account.
     client, repo, _ = _client()
-    repo.add_account("acc1", login="octo-1", status="idle", oauth_token="gho_existing")
-    r = client.post("/admin/accounts", headers=H, json={"accounts": [{"login": "octo-1"}]})
+    repo.add_account("acc1", login="octo-1", status="idle",
+                     oauth_token="gho_existing", plan="business",
+                     api_base="https://custom.example")
+    r = client.post("/admin/accounts", headers=H, json={"accounts": [{
+        "login": "octo-1",
+        "plan": "enterprise",
+        "api_base": "https://api.enterprise.githubcopilot.com",
+    }]})
     assert r.status_code == 200
     res = r.json()["accounts"][0]
     assert res["status"] == "idle"  # not demoted to quarantined
     assert res["valid"] is True
     assert repo.accounts["acc1"].oauth_token == "gho_existing"  # credential preserved
+    assert repo.accounts["acc1"].plan == "business"
+    assert repo.accounts["acc1"].api_base == "https://custom.example"
 
 
 def test_recreate_existing_account_with_new_valid_credential_replaces():
@@ -599,6 +607,58 @@ def test_recreate_bound_account_stays_bound_but_refreshes_credential():
                     json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
     res = r.json()["accounts"][0]
     assert res["status"] == "bound"
+    assert res["valid"] is True
+    assert repo.accounts["acc1"].oauth_token == "gho_good1"
+
+
+def test_recreate_bound_account_with_invalid_credential_does_not_replace():
+    # A bad refresh attempt must not corrupt a still-bound working account.
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="octo-1", status="bound",
+                     oauth_token="gho_live", plan="business",
+                     api_base="https://custom.example")
+    r = client.post("/admin/accounts", headers=H, json={"accounts": [{
+        "login": "octo-1",
+        "oauth_token": "gho_rotten",
+        "plan": "enterprise",
+        "api_base": "https://api.enterprise.githubcopilot.com",
+    }]})
+    res = r.json()["accounts"][0]
+    assert res["status"] == "bound"
+    assert res["valid"] is False
+    assert "needs Re-login" in res["last_error"]
+    assert repo.accounts["acc1"].oauth_token == "gho_live"
+    assert repo.accounts["acc1"].plan == "business"
+    assert repo.accounts["acc1"].api_base == "https://custom.example"
+
+
+def test_recreate_idle_account_with_invalid_credential_preserves_existing():
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="octo-1", status="idle",
+                     oauth_token="gho_live", plan="business",
+                     api_base="https://custom.example")
+    r = client.post("/admin/accounts", headers=H, json={"accounts": [{
+        "login": "octo-1",
+        "oauth_token": "gho_rotten",
+        "plan": "enterprise",
+        "api_base": "https://api.enterprise.githubcopilot.com",
+    }]})
+    res = r.json()["accounts"][0]
+    assert res["status"] == "idle"
+    assert res["valid"] is False
+    assert repo.accounts["acc1"].oauth_token == "gho_live"
+    assert repo.accounts["acc1"].plan == "business"
+    assert repo.accounts["acc1"].api_base == "https://custom.example"
+
+
+def test_recreate_disabled_account_preserves_operator_intent():
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="octo-1", status="disabled",
+                     oauth_token="gho_old")
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
+    res = r.json()["accounts"][0]
+    assert res["status"] == "disabled"
     assert res["valid"] is True
     assert repo.accounts["acc1"].oauth_token == "gho_good1"
 

@@ -178,12 +178,19 @@ describe("buildExamples", () => {
     expect(claude.body).toContain("max_tokens");
   });
 
-  it("does not attach a request to config (toml/env) snippets", () => {
-    const configs = buildExamples(opts)
-      .flatMap((g) => g.snippets)
-      .filter((s) => !s.code.startsWith("curl"));
-    expect(configs.length).toBeGreaterThan(0);
-    for (const s of configs) expect(s.request).toBeUndefined();
+  it("attaches a Browser Test request to every snippet, including configs", () => {
+    const snippets = buildExamples(opts).flatMap((g) => g.snippets);
+    for (const s of snippets) {
+      expect(s.request, `${s.id} should carry a request`).toBeTruthy();
+    }
+
+    const codex = snippets.find((s) => s.id === "config-codex")!;
+    expect(codex.request!.url).toBe(`${opts.baseUrl}/v1/responses`);
+    expect(codex.request!.body).toContain('"model":"gpt-5.5"');
+
+    const claudeCode = snippets.find((s) => s.id === "config-claude-code")!;
+    expect(claudeCode.request!.url).toBe(`${opts.baseUrl}/v1/messages`);
+    expect(claudeCode.request!.body).toContain('"model":"claude-opus-4.8"');
   });
 });
 

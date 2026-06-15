@@ -96,9 +96,13 @@ async def validate_credential(
     except CopilotTokenUnavailable:
         return _empty("validation inconclusive (transient token exchange error) — retry or Re-login")
     finally:
-        # Never let the one-shot probe pollute the per-account token cache.
+        # Never let the one-shot probe pollute the per-account token cache/locks.
         if tokens is not None:
-            tokens.invalidate(probe.id)
+            forget = getattr(tokens, "forget", None)
+            if callable(forget):
+                forget(probe.id)
+            else:
+                tokens.invalidate(probe.id)
 
     # 2) Confirm the credential actually works against the model API.
     headers = build_upstream_headers(cfg, bearer, anthropic=False)

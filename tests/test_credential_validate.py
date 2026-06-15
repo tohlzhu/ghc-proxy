@@ -47,6 +47,7 @@ class FakeTokens:
         self.raise_expired = raise_expired
         self.raise_transient = raise_transient
         self.invalidated = []
+        self.forgotten = []
 
     async def bearer_for(self, account):
         if self.raise_expired:
@@ -57,6 +58,9 @@ class FakeTokens:
 
     def invalidate(self, account_id):
         self.invalidated.append(account_id)
+
+    def forget(self, account_id):
+        self.forgotten.append(account_id)
 
 
 CFG = UpstreamConfig()
@@ -141,8 +145,8 @@ async def test_server_5xx_is_inconclusive_quarantine_not_idle():
     assert v.status == "quarantined"
 
 
-async def test_probe_cache_is_invalidated_after_validation():
-    # Using a synthetic per-validation probe id must not pollute the token cache.
+async def test_probe_cache_is_forgotten_after_validation():
+    # Using a synthetic per-validation probe id must not pollute token cache/locks.
     tokens = FakeTokens()
     await _validate("gho_valid", tokens=tokens)
-    assert tokens.invalidated, "validator should invalidate its synthetic probe id"
+    assert tokens.forgotten, "validator should forget its synthetic probe id"

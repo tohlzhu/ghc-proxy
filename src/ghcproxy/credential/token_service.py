@@ -74,6 +74,19 @@ class CopilotTokenService:
         """
         self._cache.pop(account_id, None)
 
+    def forget(self, account_id: str) -> None:
+        """Drop cached bearer and an idle lock for a one-shot account id.
+
+        Use this only for synthetic ids that will not receive concurrent
+        requests, such as credential-validation probes.
+        """
+        self._cache.pop(account_id, None)
+        lock = self._locks.get(account_id)
+        if (lock is not None
+                and not lock.locked()
+                and not getattr(lock, "_waiters", None)):
+            self._locks.pop(account_id, None)
+
     async def bearer_for(self, account) -> str:
         entry = self._cache.get(account.id)
         if entry is not None and self._clock() < entry.refresh_after:

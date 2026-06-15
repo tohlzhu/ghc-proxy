@@ -215,6 +215,19 @@ async def test_lock_retained_while_bearer_cached():
     assert "acc1" in svc._locks   # guards the cached token B
 
 
+async def test_forget_removes_cached_bearer_and_idle_lock():
+    # One-shot probe ids are never reused, so validation must be able to drop
+    # both the cached bearer and the otherwise-retained lock after success.
+    svc, _ = _svc([FakeResp(200, {"token": "tokB", "expires_at": 9999999999})])
+    account = Acct(account_id="probe:octo-1")
+    await svc.bearer_for(account)
+    assert account.id in svc._cache
+    assert account.id in svc._locks
+    svc.forget(account.id)
+    assert account.id not in svc._cache
+    assert account.id not in svc._locks
+
+
 async def test_invalidate_forces_reexchange():
     clock = Clock(1000.0)
     svc, _ = _svc(
