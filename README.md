@@ -92,11 +92,11 @@ token 解析与缓存由 `CopilotTokenService` 负责：换取所得 token B 在
 | **Usage** | token 用量四维可视化：按时间趋势（折线）、按模型占比（饼图）、按后端账号分布（柱状）、按前端用户排行（表格）。读取 `usage_rollup`，**不读 prompt 明细**。图表 tooltip 统一用深色背景 + 浅色文字（`TOOLTIP_STYLE`），饼图/柱状/折线对比一致清晰。 | `GET /admin/usage/{timeseries,by-user,by-account,by-model}?from&to` |
 | **Bindings** | 查看「用户 ↔ 账号」1:1 粘性绑定（状态/绑定时间/最近活跃），支持手动解绑使账号回 idle。 | `GET /admin/bindings`、`POST /admin/bindings/{user_id}/release` |
 | **Users & Keys** | 列出用户与名下 Key（**仅元数据，不回显明文/哈希**）；创建用户并签发默认 Key；新增 / 轮换 / 吊销 Key；停用 / 启用用户。明文 Key **仅签发瞬间一次性返回**，copy-once 弹窗的 **Copy** 按钮点击后即时回显「Copied!」。 | `GET /admin/users`、`PATCH /admin/users/{id}`、`POST /admin/users/{id}/keys`、`POST /admin/keys/{id}/{rotate,revoke}` |
-| **Accounts** | **Create Account**：一次添加一个或多个后端 GHC 账号（输入 GH 用户名 + **可选**长效凭证）；提交后服务器对每个凭证发测试请求校验有效性——有效→`idle`、空/无效→`quarantined`（待 Re-login），结果即时回显（**绝不回显凭证**）。查看账号池（login/plan/api_base/status/last_error/last_seen/下次刷新）；变更状态（disable / 解除 quarantine 回 idle）；对失效账号点 **Re-login** 发起 Device Flow，弹窗生成一封**可一键复制的专业邮件**（含 `verification_uri`、`user_code`、有效期）供操作人员转发给用户完成浏览器授权，再「Poll」轮询直至账号回 idle。 | `GET /admin/accounts`、`POST /admin/accounts`（批量创建+校验）、`PATCH /admin/accounts/{id}/status`、`POST /admin/accounts/{login}/login/{start,poll}` |
-| **Examples** | 客户端接入参考页：列出 `gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`、`claude-opus-4.8/claude-sonnet-4.6`、`gemini-3.5-flash`、`mai-code-1-flash-internal` 各模型的 curl 示例，**端点按上游实测可服务路径选择**（GPT-5.x + `mai-code` 走 `/v1/responses`+`Bearer`，`gemini` 走 `/v1/chat/completions`+`Bearer`，Claude 走 `/v1/messages`+`x-api-key`；已对部署 proxy 实测 9/9 模型 200），以及 Codex(`config.toml`，以 `gpt-5.5` 为例) 与 Claude Code(环境变量，以 `claude-opus-4.8` 为例) 指向本代理端点的本地配置。默认 `Proxy base URL` 为 `http://127.0.0.1:8080`（本项目默认部署地址），可填入自有 base URL / key（仅留在浏览器）。每段 curl 示例边除 **Copy** 按钮外还有 **Browser Test** 按钮：从浏览器按该例子原样发起一次请求（`fetch`），将结果**自动格式化**（JSON 缩进）后弹窗展示。 | curl/config 文案由纯函数 `frontend/src/examples.ts` 生成并单测；Browser Test 经 proxy 的 CORS（`GHCPROXY_SERVER__CORS_ALLOW_ORIGINS`，默认 `*`）跨源调用既有 `/v1/*` 端点 |
+| **Accounts** | **Create Account**：一次添加一个或多个后端 GHC 账号（输入 GH 用户名 + **可选**长效凭证）；提交后服务器对每个凭证发测试请求校验有效性——有效→`idle`、空/无效→`quarantined`（待 Re-login），结果即时回显（**绝不回显凭证**）。重提同名账号时，只有校验通过的新凭证会刷新已存凭证/plan/api_base；空/无效提交不会覆盖既有可用凭证或路由，`disabled` 账号保持停用状态。查看账号池（login/plan/api_base/status/last_error/last_seen/下次刷新）；变更状态（disable / 解除 quarantine 回 idle）；对失效账号点 **Re-login** 发起 Device Flow，弹窗生成一封**可一键复制的专业邮件**（含 `verification_uri`、`user_code`、有效期）供操作人员转发给用户完成浏览器授权，再「Poll」轮询直至账号回 idle。 | `GET /admin/accounts`、`POST /admin/accounts`（批量创建+校验）、`PATCH /admin/accounts/{id}/status`、`POST /admin/accounts/{login}/login/{start,poll}` |
+| **Examples** | 客户端接入参考页：列出 `gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`、`claude-opus-4.8/claude-sonnet-4.6`、`gemini-3.5-flash`、`mai-code-1-flash-internal` 各模型的 curl 示例，**端点按上游实测可服务路径选择**（GPT-5.x + `mai-code` 走 `/v1/responses`+`Bearer`，`gemini` 走 `/v1/chat/completions`+`Bearer`，Claude 走 `/v1/messages`+`x-api-key`；已对部署 proxy 实测 9/9 模型 200），以及 Codex(`config.toml`，以 `gpt-5.5` 为例) 与 Claude Code(环境变量，以 `claude-opus-4.8` 为例) 指向本代理端点的本地配置。默认 `Proxy base URL` 为 `http://127.0.0.1:8080`（本项目默认部署地址），可填入自有 base URL / key（仅留在浏览器）。每段示例边除 **Copy** 按钮外还有 **Browser Test** 按钮：curl 示例按原样请求，config 示例按固定模型发起该客户端会发送的代表性请求（`fetch`），将结果**自动格式化**（JSON 缩进）后弹窗展示。 | curl/config 文案由纯函数 `frontend/src/examples.ts` 生成并单测；Browser Test 经 proxy 的 CORS（`GHCPROXY_SERVER__CORS_ALLOW_ORIGINS`，默认 `*`）跨源调用既有 `/v1/*` 端点 |
 
 > 所有 admin 端点继续走 `require_admin`（静态 admin token）鉴权。Key 一律只存哈希（`api_keys.key_hash`），
-> 面板任何场景都不回显明文或哈希，明文仅在签发瞬间返回一次；后端账号长效凭证同理——只接收、校验、加密入库，**绝不回显**。
+> 面板任何场景都不回显明文或哈希，明文仅在签发瞬间返回一次；后端账号长效凭证同理——只接收、校验，校验通过才刷新加密入库，**绝不回显**。
 > Examples 页的 Browser Test 不新增后端端点，仅以浏览器 `fetch` 复用既有 `/v1/*`；为支持跨源调用，proxy 启用可配置 CORS
 > （`GHCPROXY_SERVER__CORS_ALLOW_ORIGINS`，默认 `*`，生产可收紧到 console 来源）。
 
@@ -159,7 +159,8 @@ docker compose up -d --build
 # 管理面板：浏览 http://localhost:8081，用 my_admin_token 登录
 
 # 2) 添加一个或多个 GHC 账号（也可在管理面板 Accounts 页点 “Create Account”）。
-#    服务器对每个 oauth_token 发测试请求校验：有效→idle，空/无效→quarantined（待 Re-login）。
+#    服务器对每个 oauth_token 发测试请求校验：有效→idle，空/无效→quarantined（待 Re-login）；
+#    重提同名账号时，空/无效提交不会覆盖既有可用凭证或 api_base。
 #    oauth_token 可为 gho_（CLI 客户端，直连）或 ghu_（编辑器客户端，自动换取 token B），亦可留空/省略。
 curl -X POST localhost:8080/admin/accounts -H "x-admin-token: my_admin_token" \
   -H 'content-type: application/json' \

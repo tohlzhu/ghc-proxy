@@ -23,9 +23,9 @@ export interface ExampleModel {
   label: string;
 }
 
-// A replayable HTTP request describing exactly what a curl snippet does, so the
-// console's "Browser Test" button can fire the same call via fetch() and show
-// the result. Mirrors the curl one-to-one (same URL, headers, body).
+// A replayable HTTP request for Browser Test. Curl snippets mirror this
+// one-to-one; config snippets use the representative request their pinned
+// client/model would send.
 export interface SnippetRequest {
   method: "GET" | "POST";
   url: string;
@@ -38,8 +38,8 @@ export interface Snippet {
   title: string;
   language: "bash" | "toml";
   code: string;
-  // Present on runnable curl snippets; absent on config (toml/env) snippets,
-  // which describe local setup rather than a single request to replay.
+  // Request to run from Browser Test. For config snippets, this is the minimal
+  // request that the configured client would send for the pinned example model.
   request?: SnippetRequest;
 }
 
@@ -157,6 +157,12 @@ function claudeCodeConfig(base: string, key: string): string {
 export function buildExamples(opts: ExampleOptions): ExampleGroup[] {
   const base = trimBase(opts.baseUrl);
   const key = opts.apiKey;
+  const codexRequest = requestFor(
+    base, key, { model: "gpt-5.5", dialect: "responses", label: "GPT" },
+  );
+  const claudeCodeRequest = requestFor(
+    base, key, { model: "claude-opus-4.8", dialect: "anthropic", label: "Claude" },
+  );
 
   const curlSnippets: Snippet[] = EXAMPLE_MODELS.map((m) => {
     const request = requestFor(base, key, m);
@@ -191,6 +197,7 @@ export function buildExamples(opts: ExampleOptions): ExampleGroup[] {
           title: "~/.codex/config.toml",
           language: "toml",
           code: codexConfig(base),
+          request: codexRequest,
         },
       ],
     },
@@ -205,6 +212,7 @@ export function buildExamples(opts: ExampleOptions): ExampleGroup[] {
           title: "Claude Code environment",
           language: "bash",
           code: claudeCodeConfig(base, key),
+          request: claudeCodeRequest,
         },
       ],
     },

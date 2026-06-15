@@ -249,17 +249,18 @@ class FakeRepo:
                              api_base="https://api.enterprise.githubcopilot.com",
                              status="quarantined", last_error=None):
         # mirror PgRepo.create_account upsert semantics: never wipe a stored
-        # credential with a blank one; preserve bound/logging_in; a blank
-        # re-submit over an existing credential keeps the current status.
+        # credential or routing metadata with a blank/failed re-submit; preserve
+        # bound/logging_in/disabled; a blank re-submit over an existing
+        # credential keeps the current status.
         for acc in self.accounts.values():
             if acc.login == login:
                 had_cred = bool(acc.oauth_token)
                 if oauth_token:
                     acc.oauth_token = oauth_token
-                acc.plan = plan
-                acc.api_base = api_base
-                if acc.status in ("bound", "logging_in"):
-                    pass  # preserve in-use / in-progress state
+                    acc.plan = plan
+                    acc.api_base = api_base
+                if acc.status in ("bound", "logging_in", "disabled"):
+                    pass  # preserve in-use / in-progress / operator-disabled state
                 elif not oauth_token and had_cred:
                     pass  # blank re-submit over an existing credential: no change
                 else:

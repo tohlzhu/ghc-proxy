@@ -38,14 +38,14 @@
 ### ✅ 任务 1：Accounts 页 Create Account（批量添加 + 凭证校验）
 
 - 前端 `Accounts.tsx` 新增 **Create Account** 按钮与弹窗：可动态增删多行，每行输入 GH 用户名 + **可选**长效凭证（`type=password`）；提交到 `POST /admin/accounts`，回显每个账号校验结果（`idle`/`quarantined`）并提示对 `quarantined` 行去点 Re-login。
-- 后端 `POST /admin/accounts` 改为批量 `{accounts:[{login, oauth_token?, plan?, api_base?}]}`；新增 `credential/validate.py::validate_credential`——复用 token service 解析 bearer + `GET /models` 探测（与 refresher 同源逻辑）：**有效→idle、空/无效/上游拒绝→quarantined、暂态(5xx/429/网络)→quarantined（结论不明绝不乐观置 idle）**。新增 `repo.create_account`（加密入库，空凭证存 NULL，bound 账号保留不降级）。
-- **凭证只接收、校验、加密入库，响应/日志绝不回显**（仅返回 `{id,login,status,valid,last_error}`）。
+- 后端 `POST /admin/accounts` 改为批量 `{accounts:[{login, oauth_token?, plan?, api_base?}]}`；新增 `credential/validate.py::validate_credential`——复用 token service 解析 bearer + `GET /models` 探测（与 refresher 同源逻辑）：**有效→idle、空/无效/上游拒绝→quarantined、暂态(5xx/429/网络)→quarantined（结论不明绝不乐观置 idle）**。新增 `repo.create_account`（有效凭证加密入库，空/无效凭证不覆盖既有凭证/路由，bound/logging_in/disabled 账号保留状态不降级）。
+- **凭证只接收、校验，校验通过才刷新加密入库，响应/日志绝不回显**（仅返回 `{id,login,status,valid,last_error}`）。
 - 校验逻辑已用**本机真实 `gho_` 凭证**实测：有效→idle、空→quarantined（不打网络）、伪造→quarantined（换取端点 401）。
 
 ### ✅ 任务 2：Examples 页默认 URL + Browser Test
 
 - 默认 `Proxy base URL` 改为 `http://127.0.0.1:8080`（`DEFAULT_BASE_URL`，本项目默认部署地址）。
-- 每段 curl 示例的 Copy 按钮边新增 **Browser Test** 按钮：依据该例子同源的请求描述符（`Snippet.request`，与 curl 单一真相同源）从浏览器 `fetch` 发起同一请求，响应经 `prettyPrintBody`/`formatBrowserTestResult` **自动格式化**（JSON 缩进 + HTTP 状态摘要）后弹窗展示；失败给出 `formatBrowserTestError` 排错指引。
+- 每段示例的 Copy 按钮边新增 **Browser Test** 按钮：curl 示例依据同源请求描述符（`Snippet.request`，与 curl 单一真相同源）从浏览器 `fetch` 发起同一请求；Codex / Claude Code config 示例则发起其固定模型会发送的代表性请求。响应经 `prettyPrintBody`/`formatBrowserTestResult` **自动格式化**（JSON 缩进 + HTTP 状态摘要）后弹窗展示；失败给出 `formatBrowserTestError` 排错指引。
 - 为支持跨源调用，proxy 应用挂载可配置 `CORSMiddleware`（`server.cors_allow_origins`，默认 `*`）。
 
 ### 测试与部署

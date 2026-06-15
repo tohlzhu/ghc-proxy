@@ -14,8 +14,8 @@ import {
 // Reference page: ready-to-copy curl commands for every documented model, plus
 // local client configs for Codex and Claude Code. The base URL and key fields
 // are editable so an operator can paste their own values and copy a runnable
-// command. Each runnable curl also has a "Browser Test" button that replays the
-// exact request from the browser via fetch() and shows the formatted result —
+// command. Each snippet also has a "Browser Test" button that replays either the
+// exact curl request or the representative request for the shown client config —
 // values stay in the browser; the only network call is the test itself.
 
 // Replay a snippet's request from the browser and format the outcome.
