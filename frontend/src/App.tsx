@@ -6,6 +6,7 @@ import Bindings from "./pages/Bindings";
 import Usage from "./pages/Usage";
 import Users from "./pages/Users";
 import Accounts from "./pages/Accounts";
+import Examples from "./pages/Examples";
 
 function Shell() {
   const navigate = useNavigate();
@@ -22,6 +23,7 @@ function Shell() {
           <NavLink to="/bindings">Bindings</NavLink>
           <NavLink to="/users">Users &amp; Keys</NavLink>
           <NavLink to="/accounts">Accounts</NavLink>
+          <NavLink to="/examples">Examples</NavLink>
         </nav>
         <div className="logout">
           <button className="secondary" onClick={logout}>
@@ -35,6 +37,7 @@ function Shell() {
           <Route path="/bindings" element={<Bindings />} />
           <Route path="/users" element={<Users />} />
           <Route path="/accounts" element={<Accounts />} />
+          <Route path="/examples" element={<Examples />} />
           <Route path="*" element={<Navigate to="/usage" replace />} />
         </Routes>
       </main>

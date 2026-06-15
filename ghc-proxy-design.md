@@ -367,7 +367,9 @@ src/ghcproxy/
 frontend/                       # 运维管理面板（React + Vite + TS + Recharts）SPA
 ├── Dockerfile                  # 构建 SPA → nginx 托管（独立镜像）
 ├── nginx.conf                  # SPA history fallback + /admin 反向代理（请求时 DNS 解析）
-└── src/{api.ts,pages/*}        # api 封装 + Login/Usage/Bindings/Users/Accounts 页面
+└── src/                        # api.ts 封装 + components.tsx（Modal/KeyDialog/CopyButton）
+    ├── email.ts / examples.ts   #   纯函数文案/示例（各含 vitest：buildReloginEmail / buildExamples）
+    └── pages/*                  #   Login / Usage / Bindings / Users / Accounts / Examples
 
 deploy/
 ├── docker/docker-compose.yaml  # 全栈：PG + Redis + Kafka + proxy + refresher + console
@@ -420,13 +422,14 @@ React + Vite + TypeScript（图表用 Recharts）静态产物由 nginx 托管，
 
 ```
 Operator browser ──(X-Admin-Token, 同源)──▶ [console nginx] ──/admin/*──▶ [proxy] admin API ──▶ PostgreSQL
-   Login / Usage / Bindings / Users&Keys / Accounts        反向代理（请求时 DNS）
+   Login / Usage / Bindings / Users&Keys / Accounts / Examples   反向代理（请求时 DNS）
 ```
 
-- **Usage**：四维可视化——日趋势折线、模型占比饼图、账号流量柱状、用户排行表格，附时间窗选择。
+- **Usage**：四维可视化——日趋势折线、模型占比饼图、账号流量柱状、用户排行表格，附时间窗选择。所有图表 tooltip 统一用同一份 `TOOLTIP_STYLE`（深色背景 `#1a1d27` + 浅色文字 `#e4e7ee`，含 `itemStyle`/`labelStyle`）。Recharts 默认以「系列颜色」着色 tooltip 文字：柱状/折线有亮色命名系列故清晰，而饼图无命名系列会回退成近黑色文字、在深色底上几乎不可读——显式 pin 浅色文字即修复，并令三图对比一致。
 - **Bindings**：1:1 绑定表 + 手动解绑。
-- **Users & Keys**：用户卡片 + Key 元数据表；创建/新增/轮换/吊销；明文 Key 用 copy-once 弹窗仅展示一次。
+- **Users & Keys**：用户卡片 + Key 元数据表；创建/新增/轮换/吊销；明文 Key 用 copy-once 弹窗仅展示一次。弹窗的 **Copy** 按钮复用通用 `CopyButton`（`components.tsx`）——点击写入剪贴板后即时把按钮文案切换为「Copied!」约 1.5s 再复位（剪贴板写入本身无声，避免用户感受不到已复制；卸载时清理定时器）。
 - **Accounts**：账号表 + 状态操作（解除隔离/停用/启用）+ **Re-login（Device Flow）弹窗**。弹窗在成功发起 Device Flow 后，由 `buildReloginEmail()`（`frontend/src/email.ts`，纯函数、含单测）渲染一封**专业、礼貌的邮件文案**——内含 `verification_uri`、`user_code` 与有效期（分钟），引导用户在浏览器完成授权；提供 **「Copy email」** 按钮一键复制整封邮件（Subject + 正文）供操作人员转发，并保留 verification_uri/user_code 速查与「Poll」轮询。邮件文案不含 device_code/session_id/account_id 等内部标识。
+- **Examples**：**纯静态客户端接入参考页，不调用任何 API**。内容由纯函数 `buildExamples({baseUrl, apiKey})`（`frontend/src/examples.ts`，含 vitest）生成：(1) 每个文档模型一段 curl，**端点按上游实际可服务的路径选择**（已对部署的 proxy 实测，2026-06-15，9/9 模型 HTTP 200）——GPT-5.x 家族（`gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`）与 `mai-code-1-flash-internal` 走 `POST /v1/responses`（`authorization: Bearer`，请求体含 `input`；这些模型在 `/chat/completions` 上 4xx `unsupported_api_for_model`）；`gemini-3.5-flash` 走 `POST /v1/chat/completions`（`Bearer` + `messages`；它在 `/responses` 上 4xx）；`claude-opus-4.8/claude-sonnet-4.6` 走 Anthropic 方言 `POST /v1/messages`（`x-api-key` + `messages` + `max_tokens`）；(2) **Codex** 本地配置（`~/.codex/config.toml` 自定义 OpenAI 兼容 provider，`base_url=<proxy>/v1`、`wire_api="responses"`、`env_key` 指向放 key 的环境变量，以 `gpt-5.5` 为例，走 `/v1/responses`）；(3) **Claude Code** 本地配置（环境变量 `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`/`ANTHROPIC_MODEL`，以 `claude-opus-4.8` 为例，走 `/v1/messages`）。页面提供 base URL / key 输入框（默认 base URL 取 `window.location.origin`，key 留空则用占位符 `ghcp_<your-key>`，**值只留在浏览器、不外发**），每段示例右上角带复用 `CopyButton` 的复制按钮。示例文本一律不含真实 token。
 
 ### 11.4 非目标（与既有项目范围一致）
 

@@ -25,6 +25,16 @@ import { ErrorLine, fmtNum } from "../components";
 
 const PIE_COLORS = ["#4f86f7", "#34d399", "#fbbf24", "#f87171", "#a78bfa", "#22d3ee", "#fb923c"];
 
+// Shared dark-theme tooltip style. Recharts colors item text from the series
+// color, which is fine for the bar/line charts but leaves the pie's tooltip
+// text near-black on the dark background — so we pin readable light text here
+// (itemStyle/labelStyle) and apply the same style to every chart for parity.
+const TOOLTIP_STYLE = {
+  contentStyle: { background: "#1a1d27", border: "1px solid #2d3342", borderRadius: 6 },
+  labelStyle: { color: "#e4e7ee" },
+  itemStyle: { color: "#e4e7ee" },
+} as const;
+
 function defaultFrom(): string {
   const d = new Date();
   d.setDate(d.getDate() - 29);
@@ -101,7 +111,7 @@ export default function Usage() {
             <CartesianGrid stroke="#2d3342" strokeDasharray="3 3" />
             <XAxis dataKey="day" stroke="#8b93a7" />
             <YAxis stroke="#8b93a7" />
-            <Tooltip contentStyle={{ background: "#1a1d27", border: "1px solid #2d3342" }} />
+            <Tooltip {...TOOLTIP_STYLE} />
             <Legend />
             <Line type="monotone" dataKey="prompt_tokens" stroke="#4f86f7" name="Prompt" />
             <Line type="monotone" dataKey="completion_tokens" stroke="#34d399" name="Completion" />
@@ -116,11 +126,11 @@ export default function Usage() {
           <ResponsiveContainer width="100%" height={260}>
             <PieChart>
               <Pie data={modelPie} dataKey="value" nameKey="name" outerRadius={90} label>
-                {modelPie.map((_, i) => (
-                  <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
+                {modelPie.map((entry, i) => (
+                  <Cell key={entry.name} fill={PIE_COLORS[i % PIE_COLORS.length]} />
                 ))}
               </Pie>
-              <Tooltip contentStyle={{ background: "#1a1d27", border: "1px solid #2d3342" }} />
+              <Tooltip {...TOOLTIP_STYLE} />
             </PieChart>
           </ResponsiveContainer>
         </div>
@@ -132,7 +142,7 @@ export default function Usage() {
               <CartesianGrid stroke="#2d3342" strokeDasharray="3 3" />
               <XAxis dataKey="login" stroke="#8b93a7" />
               <YAxis stroke="#8b93a7" />
-              <Tooltip contentStyle={{ background: "#1a1d27", border: "1px solid #2d3342" }} />
+              <Tooltip {...TOOLTIP_STYLE} />
               <Legend />
               <Bar dataKey="prompt_tokens" fill="#4f86f7" name="Prompt" />
               <Bar dataKey="completion_tokens" fill="#34d399" name="Completion" />
