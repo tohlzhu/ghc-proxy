@@ -13,6 +13,7 @@ from ghcproxy.common.config import Settings
 from ghcproxy.common.crypto import TokenCipher
 from ghcproxy.credential.device_flow import DeviceFlow, DeviceFlowError
 from ghcproxy.credential.token_service import CopilotTokenService
+from ghcproxy.credential.validate import CredentialVerdict, validate_credential
 from ghcproxy.db.repo import PgRepo
 from ghcproxy.observability.sink import KafkaSink, NullSink
 from ghcproxy.proxy.forwarder import Forwarder
@@ -78,6 +79,17 @@ class AppContext:
         else:
             self.sink = NullSink()
         await self.sink.start()
+
+    async def validate_credential(self, *, login: str, oauth_token: str | None,
+                                  api_base: str) -> CredentialVerdict:
+        """Probe a supplied credential to decide the status to store it with.
+
+        Used by the console's Create Account endpoint. Reuses the same bearer
+        resolution + ``/models`` liveness probe the refresher uses.
+        """
+        return await validate_credential(
+            login=login, oauth_token=oauth_token, api_base=api_base,
+            cfg=self.cfg.upstream, http=self.http, tokens=self.tokens)
 
     async def init_schema(self) -> None:
         import importlib.resources as res

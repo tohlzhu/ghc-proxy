@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import { api, AccountRow, DeviceFlowStart } from "../api";
+import { api, AccountRow, CreatedAccount, DeviceFlowStart, NewAccountInput } from "../api";
 import { Badge, ErrorLine, Modal, copyText, fmtTime } from "../components";
 import { buildReloginEmail } from "../email";
+
+// One editable row in the Create Account form. A credential may be left blank —
+// the account is then stored as quarantined, awaiting a device-flow Re-login.
+interface DraftAccount {
+  login: string;
+  oauth_token: string;
+}
+
+const blankDraft = (): DraftAccount => ({ login: "", oauth_token: "" });
 
 export default function Accounts() {
   const [rows, setRows] = useState<AccountRow[]>([]);
@@ -9,6 +18,13 @@ export default function Accounts() {
   const [device, setDevice] = useState<DeviceFlowStart | null>(null);
   const [pollMsg, setPollMsg] = useState<string | null>(null);
   const [copyMsg, setCopyMsg] = useState<string | null>(null);
+
+  // create-account form
+  const [showCreate, setShowCreate] = useState(false);
+  const [drafts, setDrafts] = useState<DraftAccount[]>([blankDraft()]);
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [created, setCreated] = useState<CreatedAccount[] | null>(null);
 
   const load = async () => {
     setError(null);
@@ -73,10 +89,48 @@ export default function Accounts() {
     }
   };
 
+  const openCreate = () => {
+    setDrafts([blankDraft()]);
+    setCreateError(null);
+    setCreated(null);
+    setShowCreate(true);
+  };
+
+  const updateDraft = (i: number, patch: Partial<DraftAccount>) =>
+    setDrafts((ds) => ds.map((d, idx) => (idx === i ? { ...d, ...patch } : d)));
+  const addDraftRow = () => setDrafts((ds) => [...ds, blankDraft()]);
+  const removeDraftRow = (i: number) =>
+    setDrafts((ds) => (ds.length === 1 ? ds : ds.filter((_, idx) => idx !== i)));
+
+  const submitCreate = async () => {
+    const accounts: NewAccountInput[] = drafts
+      .map((d) => ({ login: d.login.trim(), oauth_token: d.oauth_token.trim() }))
+      .filter((d) => d.login)
+      .map((d) => ({ login: d.login, oauth_token: d.oauth_token || undefined }));
+    if (accounts.length === 0) {
+      setCreateError("Enter at least one GitHub login.");
+      return;
+    }
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const res = await api.createAccounts(accounts);
+      setCreated(res.accounts);
+      await load();
+    } catch (e) {
+      setCreateError(e instanceof Error ? e.message : "could not create accounts");
+    } finally {
+      setCreating(false);
+    }
+  };
+
   return (
     <div>
       <h2>Backend GHC Accounts</h2>
       <ErrorLine error={error} />
+      <div className="row" style={{ marginBottom: 12 }}>
+        <button onClick={openCreate}>+ Create Account</button>
+      </div>
       <div className="card">
         <table>
           <thead>
@@ -127,13 +181,113 @@ export default function Accounts() {
             {rows.length === 0 && (
               <tr>
                 <td colSpan={8} className="muted">
-                  No accounts. Import one via the admin API.
+                  No accounts yet. Click “Create Account” to add one or more.
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+
+      {showCreate && (
+        <Modal onClose={() => setShowCreate(false)}>
+          <h3>Create backend GHC accounts</h3>
+          <p className="muted">
+            Add one or more accounts by GitHub login. The long-lived credential
+            (<span className="mono">gho_</span>/<span className="mono">ghu_</span>) is
+            optional — leave it blank to add the account and authorize it later via
+            Re-login. On submit the server validates each credential and marks the
+            account <Badge value="idle" /> (valid), or <Badge value="quarantined" />{" "}
+            (empty/invalid — Re-login needed). Credentials are never displayed again.
+          </p>
+
+          {!created && (
+            <>
+              {drafts.map((d, i) => (
+                <div className="row" key={i} style={{ alignItems: "flex-end" }}>
+                  <div className="field" style={{ margin: "0 0 8px", flex: "0 0 180px" }}>
+                    <label>GitHub login</label>
+                    <input
+                      value={d.login}
+                      autoFocus={i === 0}
+                      placeholder="octocat"
+                      onChange={(e) => updateDraft(i, { login: e.target.value })}
+                      style={{ width: "100%" }}
+                    />
+                  </div>
+                  <div className="field" style={{ margin: "0 0 8px", flex: 1 }}>
+                    <label>Long-lived credential (optional)</label>
+                    <input
+                      value={d.oauth_token}
+                      type="password"
+                      placeholder="gho_… / ghu_…  (blank → Re-login later)"
+                      onChange={(e) => updateDraft(i, { oauth_token: e.target.value })}
+                      style={{ width: "100%" }}
+                    />
+                  </div>
+                  <button
+                    className="secondary"
+                    style={{ marginBottom: 8 }}
+                    disabled={drafts.length === 1}
+                    title="Remove this row"
+                    onClick={() => removeDraftRow(i)}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+              <div className="row">
+                <button className="secondary" onClick={addDraftRow}>
+                  + Add another
+                </button>
+              </div>
+              {createError && <div className="error">{createError}</div>}
+              <div className="row" style={{ marginTop: 16 }}>
+                <button onClick={submitCreate} disabled={creating}>
+                  {creating ? "Validating…" : "Create & validate"}
+                </button>
+                <button className="secondary" onClick={() => setShowCreate(false)}>
+                  Cancel
+                </button>
+              </div>
+            </>
+          )}
+
+          {created && (
+            <>
+              <table style={{ marginTop: 8 }}>
+                <thead>
+                  <tr>
+                    <th>Login</th>
+                    <th>Result</th>
+                    <th>Detail</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {created.map((c) => (
+                    <tr key={c.id}>
+                      <td>{c.login}</td>
+                      <td>
+                        <Badge value={c.status} />
+                      </td>
+                      <td className="muted">
+                        {c.valid ? "Credential valid" : c.last_error || "Re-login needed"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="muted">
+                Accounts marked <Badge value="quarantined" /> need a Re-login: close
+                this dialog and click <strong>Re-login</strong> on the account row.
+              </p>
+              <div className="row" style={{ marginTop: 12 }}>
+                <button onClick={() => setShowCreate(false)}>Done</button>
+              </div>
+            </>
+          )}
+        </Modal>
+      )}
 
       {device && (() => {
         const email = buildReloginEmail(device);

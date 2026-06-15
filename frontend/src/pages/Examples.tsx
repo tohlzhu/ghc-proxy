@@ -1,39 +1,79 @@
 import { useMemo, useState } from "react";
-import { CopyButton } from "../components";
-import { buildExamples } from "../examples";
+import { CopyButton, Modal } from "../components";
+import {
+  BrowserTestResult,
+  DEFAULT_BASE_URL,
+  PLACEHOLDER_KEY,
+  Snippet,
+  SnippetRequest,
+  buildExamples,
+  formatBrowserTestError,
+  formatBrowserTestResult,
+} from "../examples";
 
-// Static reference page: ready-to-copy curl commands for every documented
-// model, plus local client configs for Codex and Claude Code. The base URL and
-// key fields are editable so an operator can paste their own values and copy a
-// runnable command — these stay entirely in the browser and are never sent
-// anywhere (the page makes no API calls).
-// Shell-safe placeholder: no angle brackets, so a copied command fails loudly
-// on auth rather than on a shell-redirection syntax error.
-const PLACEHOLDER_KEY = "ghcp_YOUR_KEY";
+// Reference page: ready-to-copy curl commands for every documented model, plus
+// local client configs for Codex and Claude Code. The base URL and key fields
+// are editable so an operator can paste their own values and copy a runnable
+// command. Each runnable curl also has a "Browser Test" button that replays the
+// exact request from the browser via fetch() and shows the formatted result —
+// values stay in the browser; the only network call is the test itself.
 
-function defaultBaseUrl(): string {
-  if (typeof window !== "undefined" && window.location?.origin) {
-    return window.location.origin;
+// Replay a snippet's request from the browser and format the outcome.
+async function runBrowserTest(req: SnippetRequest): Promise<BrowserTestResult> {
+  try {
+    const resp = await fetch(req.url, {
+      method: req.method,
+      headers: req.headers,
+      body: req.body,
+    });
+    const text = await resp.text();
+    return formatBrowserTestResult(
+      resp.status,
+      resp.statusText,
+      text,
+      resp.headers.get("content-type") || "",
+    );
+  } catch (e) {
+    return formatBrowserTestError(e);
   }
-  return "http://<proxy-host>:8080";
 }
 
 export default function Examples() {
-  const [baseUrl, setBaseUrl] = useState(defaultBaseUrl());
+  const [baseUrl, setBaseUrl] = useState(DEFAULT_BASE_URL);
   const [apiKey, setApiKey] = useState("");
 
+  // Browser Test popup state.
+  const [testTitle, setTestTitle] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<BrowserTestResult | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+
   const groups = useMemo(
-    () => buildExamples({ baseUrl: baseUrl.trim() || "http://<proxy-host>:8080", apiKey: apiKey.trim() || PLACEHOLDER_KEY }),
+    () =>
+      buildExamples({
+        baseUrl: baseUrl.trim() || DEFAULT_BASE_URL,
+        apiKey: apiKey.trim() || PLACEHOLDER_KEY,
+      }),
     [baseUrl, apiKey],
   );
+
+  const test = async (s: Snippet) => {
+    if (!s.request) return;
+    setTestingId(s.id);
+    setTestTitle(s.title);
+    setTestResult(null);
+    const result = await runBrowserTest(s.request);
+    setTestResult(result);
+    setTestingId(null);
+  };
 
   return (
     <div>
       <h2>Client Examples</h2>
       <p className="muted">
         Example invocations for the proxy endpoint. Set your proxy base URL and a
-        proxy key below to copy runnable commands. Values stay in your browser —
-        nothing is sent.
+        proxy key below to copy runnable commands, or hit <strong>Browser Test</strong>{" "}
+        to fire the request from this page and see the formatted response. Values
+        stay in your browser — nothing is sent except the test you trigger.
       </p>
 
       <div className="card">
@@ -43,7 +83,7 @@ export default function Examples() {
             <input
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="http://<proxy-host>:8080"
+              placeholder={DEFAULT_BASE_URL}
               style={{ width: "100%" }}
             />
           </div>
@@ -67,7 +107,18 @@ export default function Examples() {
             <div className="snippet" key={s.id}>
               <div className="snippet-head">
                 <span className="muted mono">{s.title}</span>
-                <CopyButton text={s.code} className="secondary" />
+                <div className="row" style={{ margin: 0 }}>
+                  {s.request && (
+                    <button
+                      onClick={() => test(s)}
+                      disabled={testingId === s.id}
+                      title="Send this request from your browser"
+                    >
+                      {testingId === s.id ? "Testing…" : "Browser Test"}
+                    </button>
+                  )}
+                  <CopyButton text={s.code} className="secondary" />
+                </div>
               </div>
               <pre className="codeblock mono">
                 <code>{s.code}</code>
@@ -76,6 +127,45 @@ export default function Examples() {
           ))}
         </div>
       ))}
+
+      {testTitle && (
+        <Modal
+          onClose={() => {
+            setTestTitle(null);
+            setTestResult(null);
+          }}
+        >
+          <h3>Browser Test — {testTitle}</h3>
+          {!testResult ? (
+            <p className="muted">Sending request…</p>
+          ) : (
+            <>
+              <p className={testResult.ok ? "muted" : "error"} style={{ fontWeight: 600 }}>
+                {testResult.summary}
+              </p>
+              <div className="keybox mono email-preview">
+                <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontFamily: "inherit" }}>
+                  {testResult.formattedBody}
+                </pre>
+              </div>
+            </>
+          )}
+          <div className="row" style={{ marginTop: 12 }}>
+            {testResult && (
+              <CopyButton text={testResult.formattedBody} label="Copy response" />
+            )}
+            <button
+              className="secondary"
+              onClick={() => {
+                setTestTitle(null);
+                setTestResult(null);
+              }}
+            >
+              Close
+            </button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

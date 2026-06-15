@@ -79,6 +79,54 @@ class PgRepo:
             "RETURNING id", login, enc, plan, api_base, status)
         return str(row["id"])
 
+    async def create_account(self, login: str, oauth_token: str | None, *,
+                             plan: str = "enterprise",
+                             api_base: str = "https://api.enterprise.githubcopilot.com",
+                             status: str = "quarantined",
+                             last_error: str | None = None) -> tuple[str, str]:
+        """Create (or refresh) an account with an operator-supplied verdict status.
+
+        Used by the console's Create Account flow: ``status``/``last_error`` come
+        from validating the supplied credential. An empty credential on a *new*
+        account is stored as NULL (the account awaits a device-flow Re-login).
+
+        On conflict (re-add of an existing login) we are careful NOT to destroy
+        working state:
+          * a NULL incoming credential never overwrites a stored one (``COALESCE``)
+            — a blank re-submit is a no-op on the credential, not a wipe;
+          * ``bound``/``logging_in`` accounts keep their status (a user is active,
+            or a device flow is in progress — a re-add is a credential refresh,
+            not a request to disturb them);
+          * a blank re-submit against an account that already has a credential
+            keeps its current status (the empty-credential verdict is meaningless
+            for an account that already has one);
+          * otherwise the validation verdict is applied.
+
+        Returns ``(id, effective_status)`` — effective_status may differ from the
+        requested one per the rules above.
+        """
+        enc = self._cipher.encrypt(oauth_token) if oauth_token else None
+        row = await self._pool.fetchrow(
+            "INSERT INTO accounts (login, oauth_token_enc, plan, api_base, status, last_error) "
+            "VALUES ($1,$2,$3,$4,$5,$6) "
+            "ON CONFLICT (host, login) DO UPDATE SET "
+            "  oauth_token_enc = COALESCE(EXCLUDED.oauth_token_enc, accounts.oauth_token_enc), "
+            "  plan = EXCLUDED.plan, api_base = EXCLUDED.api_base, "
+            "  status = CASE "
+            "    WHEN accounts.status IN ('bound','logging_in') THEN accounts.status "
+            "    WHEN EXCLUDED.oauth_token_enc IS NULL AND accounts.oauth_token_enc IS NOT NULL "
+            "      THEN accounts.status "
+            "    ELSE EXCLUDED.status END, "
+            "  last_error = CASE "
+            "    WHEN accounts.status IN ('bound','logging_in') THEN accounts.last_error "
+            "    WHEN EXCLUDED.oauth_token_enc IS NULL AND accounts.oauth_token_enc IS NOT NULL "
+            "      THEN accounts.last_error "
+            "    ELSE EXCLUDED.last_error END, "
+            "  updated_at = now() "
+            "RETURNING id, status",
+            login, enc, plan, api_base, status, last_error)
+        return str(row["id"]), row["status"]
+
     async def quarantine_account(self, account_id: str, error: str | None = None) -> None:
         await self._pool.execute(
             "UPDATE accounts SET status='quarantined', last_error=$2, updated_at=now() "

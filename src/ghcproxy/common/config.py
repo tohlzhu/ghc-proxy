@@ -25,6 +25,11 @@ class ServerConfig(BaseModel):
     port: int = 8080
     max_users_per_account: int = 1  # enforce strict 1:1 binding
     request_timeout_s: float = 600.0
+    # CORS allow-list for browser clients (e.g. the console's Examples "Browser
+    # Test" button, which fetches the proxy cross-origin). Defaults to "*" so a
+    # browser test works out of the box; tighten per deployment via
+    # GHCPROXY_SERVER__CORS_ALLOW_ORIGINS='["https://console.example"]'.
+    cors_allow_origins: list[str] = Field(default_factory=lambda: ["*"])
 
 
 class UpstreamConfig(BaseModel):

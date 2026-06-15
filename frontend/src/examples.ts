@@ -23,12 +23,33 @@ export interface ExampleModel {
   label: string;
 }
 
+// A replayable HTTP request describing exactly what a curl snippet does, so the
+// console's "Browser Test" button can fire the same call via fetch() and show
+// the result. Mirrors the curl one-to-one (same URL, headers, body).
+export interface SnippetRequest {
+  method: "GET" | "POST";
+  url: string;
+  headers: Record<string, string>;
+  body?: string; // JSON string; omitted for GET
+}
+
 export interface Snippet {
   id: string;
   title: string;
   language: "bash" | "toml";
   code: string;
+  // Present on runnable curl snippets; absent on config (toml/env) snippets,
+  // which describe local setup rather than a single request to replay.
+  request?: SnippetRequest;
 }
+
+// The proxy's default local deployment address — the actual backend this
+// project binds to (see ghc-proxy-design.md / docker-compose `proxy` :8080).
+export const DEFAULT_BASE_URL = "http://127.0.0.1:8080";
+
+// Placeholder proxy key: shell-safe (no angle brackets) so a copied command
+// fails loudly on auth rather than on a shell-redirection syntax error.
+export const PLACEHOLDER_KEY = "ghcp_YOUR_KEY";
 
 export interface ExampleGroup {
   title: string;
@@ -59,43 +80,48 @@ function trimBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
 }
 
-function chatCurl(base: string, key: string, model: string): string {
-  return [
-    `curl ${base}/v1/chat/completions \\`,
-    `  -H "authorization: Bearer ${key}" \\`,
-    `  -H "content-type: application/json" \\`,
-    `  -d '{"model":"${model}","messages":[{"role":"user","content":"Hello!"}]}'`,
-  ].join("\n");
+// Render a curl command from a request descriptor so the displayed snippet and
+// the Browser Test request are guaranteed to match (single source of truth).
+function curlFromRequest(req: SnippetRequest): string {
+  const lines = [`curl ${req.url} \\`];
+  const entries = Object.entries(req.headers);
+  entries.forEach(([k, v], i) => {
+    const last = i === entries.length - 1 && !req.body;
+    lines.push(`  -H "${k}: ${v}"${last ? "" : " \\"}`);
+  });
+  if (req.body) lines.push(`  -d '${req.body}'`);
+  return lines.join("\n");
 }
 
-function responsesCurl(base: string, key: string, model: string): string {
-  return [
-    `curl ${base}/v1/responses \\`,
-    `  -H "authorization: Bearer ${key}" \\`,
-    `  -H "content-type: application/json" \\`,
-    `  -d '{"model":"${model}","input":"Hello!"}'`,
-  ].join("\n");
-}
-
-function anthropicCurl(base: string, key: string, model: string): string {
-  return [
-    `curl ${base}/v1/messages \\`,
-    `  -H "x-api-key: ${key}" \\`,
-    `  -H "anthropic-version: 2023-06-01" \\`,
-    `  -H "content-type: application/json" \\`,
-    `  -d '{"model":"${model}","max_tokens":256,` +
-      `"messages":[{"role":"user","content":"Hello!"}]}'`,
-  ].join("\n");
-}
-
-function curlFor(base: string, key: string, m: ExampleModel): string {
+// Build the (request, curl) pair for one model on the endpoint the upstream
+// actually serves it on. The bodies/headers mirror the documented dialects.
+function requestFor(base: string, key: string, m: ExampleModel): SnippetRequest {
   switch (m.dialect) {
     case "anthropic":
-      return anthropicCurl(base, key, m.model);
+      return {
+        method: "POST",
+        url: `${base}/v1/messages`,
+        headers: {
+          "x-api-key": key,
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+        },
+        body: `{"model":"${m.model}","max_tokens":256,"messages":[{"role":"user","content":"Hello!"}]}`,
+      };
     case "responses":
-      return responsesCurl(base, key, m.model);
+      return {
+        method: "POST",
+        url: `${base}/v1/responses`,
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: `{"model":"${m.model}","input":"Hello!"}`,
+      };
     case "chat":
-      return chatCurl(base, key, m.model);
+      return {
+        method: "POST",
+        url: `${base}/v1/chat/completions`,
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: `{"model":"${m.model}","messages":[{"role":"user","content":"Hello!"}]}`,
+      };
   }
 }
 
@@ -132,12 +158,16 @@ export function buildExamples(opts: ExampleOptions): ExampleGroup[] {
   const base = trimBase(opts.baseUrl);
   const key = opts.apiKey;
 
-  const curlSnippets: Snippet[] = EXAMPLE_MODELS.map((m) => ({
-    id: `curl-${m.model}`,
-    title: `${m.label} — ${m.model}`,
-    language: "bash",
-    code: curlFor(base, key, m),
-  }));
+  const curlSnippets: Snippet[] = EXAMPLE_MODELS.map((m) => {
+    const request = requestFor(base, key, m);
+    return {
+      id: `curl-${m.model}`,
+      title: `${m.label} — ${m.model}`,
+      language: "bash" as const,
+      code: curlFromRequest(request),
+      request,
+    };
+  });
 
   return [
     {
@@ -179,4 +209,69 @@ export function buildExamples(opts: ExampleOptions): ExampleGroup[] {
       ],
     },
   ];
+}
+
+// ---- Browser Test ---------------------------------------------------------
+// The "Browser Test" button replays a snippet's request via fetch() and shows
+// the formatted result. The fetch itself lives in the page (needs the DOM);
+// the formatting below is pure so it can be unit-tested.
+
+export interface BrowserTestResult {
+  ok: boolean;
+  status: number | null; // null => the request never completed (network/CORS)
+  statusText: string;
+  // Pretty, human-readable body (JSON re-indented when possible).
+  formattedBody: string;
+  // Short headline shown at the top of the popup.
+  summary: string;
+}
+
+// Re-indent a JSON string for readability; pass non-JSON text through verbatim.
+export function prettyPrintBody(raw: string, contentType = ""): string {
+  const looksJson =
+    contentType.includes("json") || /^\s*[[{]/.test(raw);
+  if (looksJson) {
+    try {
+      return JSON.stringify(JSON.parse(raw), null, 2);
+    } catch {
+      /* not valid JSON after all — fall through */
+    }
+  }
+  return raw.trim();
+}
+
+// Build the result shown in the popup from a completed HTTP response's parts.
+export function formatBrowserTestResult(
+  status: number,
+  statusText: string,
+  rawBody: string,
+  contentType = "",
+): BrowserTestResult {
+  const ok = status >= 200 && status < 300;
+  const mark = ok ? "✅" : "⚠️";
+  return {
+    ok,
+    status,
+    statusText,
+    formattedBody: prettyPrintBody(rawBody, contentType) || "(empty response body)",
+    summary: `${mark} HTTP ${status}${statusText ? " " + statusText : ""}`,
+  };
+}
+
+// Build the result shown when the request never completed (DNS/CORS/refused).
+export function formatBrowserTestError(err: unknown): BrowserTestResult {
+  const msg = err instanceof Error ? err.message : String(err);
+  return {
+    ok: false,
+    status: null,
+    statusText: "",
+    formattedBody:
+      `Request failed: ${msg}\n\n` +
+      "The browser could not complete the request. Common causes:\n" +
+      "  • the proxy is not reachable at the base URL above\n" +
+      "  • cross-origin (CORS) blocked — serve the console from the proxy, or\n" +
+      "    allow this origin via GHCPROXY_SERVER__CORS_ALLOW_ORIGINS\n" +
+      "  • mixed content — an https page cannot call an http proxy",
+    summary: "❌ Request did not complete",
+  };
 }

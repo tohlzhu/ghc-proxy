@@ -245,6 +245,33 @@ class FakeRepo:
             return True
         return False
 
+    async def create_account(self, login, oauth_token, *, plan="enterprise",
+                             api_base="https://api.enterprise.githubcopilot.com",
+                             status="quarantined", last_error=None):
+        # mirror PgRepo.create_account upsert semantics: never wipe a stored
+        # credential with a blank one; preserve bound/logging_in; a blank
+        # re-submit over an existing credential keeps the current status.
+        for acc in self.accounts.values():
+            if acc.login == login:
+                had_cred = bool(acc.oauth_token)
+                if oauth_token:
+                    acc.oauth_token = oauth_token
+                acc.plan = plan
+                acc.api_base = api_base
+                if acc.status in ("bound", "logging_in"):
+                    pass  # preserve in-use / in-progress state
+                elif not oauth_token and had_cred:
+                    pass  # blank re-submit over an existing credential: no change
+                else:
+                    acc.status = status
+                    acc.last_error = last_error
+                return acc.id, acc.status
+        account_id = f"acc-{login}"
+        self.accounts[account_id] = AccountRow(
+            id=account_id, login=login, oauth_token=oauth_token or "",
+            api_base=api_base, plan=plan, status=status, last_error=last_error)
+        return account_id, status
+
     async def set_account_status(self, account_id, status):
         acc = self.accounts.get(account_id)
         if acc:
