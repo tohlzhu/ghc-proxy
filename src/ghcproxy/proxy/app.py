@@ -39,6 +39,21 @@ def create_app(ctx) -> FastAPI:
     """``ctx`` is an AppContext holding repo, cache, forwarder, upstream, sink, cfg."""
     app = FastAPI(title="GHC Proxy", version="0.1.0")
 
+    # CORS so browser clients (the console's Examples "Browser Test" button)
+    # can call the proxy cross-origin. Origins are configurable; default "*".
+    cfg = getattr(ctx, "cfg", None)
+    origins = getattr(getattr(cfg, "server", None), "cors_allow_origins", None) or ["*"]
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        # With wildcard origins, credentialed mode would have the browser reject
+        # the response; the proxy authenticates via bearer/x-api-key, not cookies.
+        allow_credentials=False,
+    )
+
     # ---- infra endpoints ------------------------------------------------
     @app.get("/healthz")
     async def healthz():

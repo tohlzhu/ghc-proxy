@@ -55,6 +55,24 @@ class Ctx:
     pass
 
 
+async def _fake_validate(*, login, oauth_token, api_base):
+    """Deterministic stand-in for the real credential probe (no network).
+
+    Mirrors validate_credential's verdict policy keyed off the token text so the
+    Create Account endpoint tests stay dependency-free:
+      empty -> quarantined; 'gho_good*'/'valid' -> idle; anything else -> quarantined.
+    """
+    from ghcproxy.credential.validate import CredentialVerdict
+    tok = (oauth_token or "").strip()
+    if not tok:
+        return CredentialVerdict(False, "quarantined",
+                                 "credential not provided — Re-login via device flow")
+    if tok.startswith("gho_good") or tok == "valid":
+        return CredentialVerdict(True, "idle", None)
+    return CredentialVerdict(False, "quarantined",
+                             f"credential rejected by model API (401) — needs Re-login")
+
+
 def _make(repo=None):
     repo = repo or FakeRepo()
     ctx = Ctx()
@@ -67,6 +85,7 @@ def _make(repo=None):
     ctx.device_flow = None
     ctx.admin_token = ADMIN
     ctx.pending_logins = {}
+    ctx.validate_credential = _fake_validate
     return ctx, repo
 
 
@@ -436,3 +455,158 @@ def test_start_login_without_device_flow_configured_returns_501():
     client = TestClient(create_app(ctx))
     r = client.post("/admin/accounts/octo-1/login/start", headers=H)
     assert r.status_code == 501
+
+
+# --------------------------------------------------------------------------
+# create accounts (batch import + credential validation) — todo.md task 1
+# --------------------------------------------------------------------------
+
+def test_create_account_requires_admin():
+    client, _, _ = _client()
+    r = client.post("/admin/accounts",
+                    json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
+    assert r.status_code == 403
+
+
+def test_create_single_valid_account_is_idle():
+    client, repo, _ = _client()
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
+    assert r.status_code == 200
+    results = r.json()["accounts"]
+    assert len(results) == 1
+    assert results[0]["login"] == "octo-1"
+    assert results[0]["status"] == "idle"
+    assert results[0]["valid"] is True
+    # persisted with the validated status
+    acc = next(a for a in repo.accounts.values() if a.login == "octo-1")
+    assert acc.status == "idle"
+
+
+def test_create_account_with_empty_credential_is_quarantined_for_relogin():
+    client, repo, _ = _client()
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-empty", "oauth_token": ""}]})
+    assert r.status_code == 200
+    res = r.json()["accounts"][0]
+    assert res["status"] == "quarantined"
+    assert res["valid"] is False
+    assert res["last_error"]
+    acc = next(a for a in repo.accounts.values() if a.login == "octo-empty")
+    assert acc.status == "quarantined"
+
+
+def test_create_account_with_omitted_credential_is_quarantined():
+    # oauth_token entirely omitted (the credential field is optional in the UI).
+    client, repo, _ = _client()
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-none"}]})
+    assert r.status_code == 200
+    res = r.json()["accounts"][0]
+    assert res["status"] == "quarantined"
+    assert res["valid"] is False
+
+
+def test_create_account_with_invalid_credential_is_quarantined():
+    client, repo, _ = _client()
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-bad", "oauth_token": "gho_rotten"}]})
+    assert r.status_code == 200
+    res = r.json()["accounts"][0]
+    assert res["status"] == "quarantined"
+    assert res["valid"] is False
+    assert "needs Re-login" in res["last_error"]
+
+
+def test_create_multiple_accounts_in_one_request_each_validated():
+    client, repo, _ = _client()
+    r = client.post("/admin/accounts", headers=H, json={"accounts": [
+        {"login": "octo-1", "oauth_token": "gho_good1"},
+        {"login": "octo-2", "oauth_token": ""},
+        {"login": "octo-3", "oauth_token": "gho_rotten"},
+    ]})
+    assert r.status_code == 200
+    by_login = {a["login"]: a for a in r.json()["accounts"]}
+    assert by_login["octo-1"]["status"] == "idle"
+    assert by_login["octo-2"]["status"] == "quarantined"
+    assert by_login["octo-3"]["status"] == "quarantined"
+    # all three persisted
+    logins = {a.login for a in repo.accounts.values()}
+    assert {"octo-1", "octo-2", "octo-3"} <= logins
+
+
+def test_create_account_never_echoes_the_credential():
+    client, repo, _ = _client()
+    secret = "gho_good_supersecrettoken"
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-1", "oauth_token": secret}]})
+    assert r.status_code == 200
+    assert secret not in r.text
+
+
+def test_create_account_rejects_empty_batch():
+    client, _, _ = _client()
+    r = client.post("/admin/accounts", headers=H, json={"accounts": []})
+    assert r.status_code == 400
+
+
+def test_create_account_rejects_blank_login():
+    client, _, _ = _client()
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "   ", "oauth_token": "gho_good1"}]})
+    assert r.status_code == 400
+
+
+def test_create_account_returned_id_is_persisted_account():
+    client, repo, _ = _client()
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
+    res = r.json()["accounts"][0]
+    assert res["id"] in repo.accounts
+
+
+# -- re-submit / upsert semantics (must not destroy an existing credential) --
+
+def test_recreate_existing_account_with_blank_credential_preserves_it():
+    # regression: re-adding an existing account with a BLANK credential must NOT
+    # wipe the stored working credential or demote a healthy idle account.
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="octo-1", status="idle", oauth_token="gho_existing")
+    r = client.post("/admin/accounts", headers=H, json={"accounts": [{"login": "octo-1"}]})
+    assert r.status_code == 200
+    res = r.json()["accounts"][0]
+    assert res["status"] == "idle"  # not demoted to quarantined
+    assert res["valid"] is True
+    assert repo.accounts["acc1"].oauth_token == "gho_existing"  # credential preserved
+
+
+def test_recreate_existing_account_with_new_valid_credential_replaces():
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="octo-1", status="quarantined", oauth_token="gho_old")
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
+    res = r.json()["accounts"][0]
+    assert res["status"] == "idle"
+    assert repo.accounts["acc1"].oauth_token == "gho_good1"
+
+
+def test_recreate_bound_account_stays_bound_but_refreshes_credential():
+    # an active user is bound to this account; a re-add is a credential refresh,
+    # never a request to free it.
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="octo-1", status="bound", oauth_token="gho_live")
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
+    res = r.json()["accounts"][0]
+    assert res["status"] == "bound"
+    assert res["valid"] is True
+    assert repo.accounts["acc1"].oauth_token == "gho_good1"
+
+
+def test_recreate_logging_in_account_preserves_in_progress_device_flow():
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="octo-1", status="logging_in")
+    r = client.post("/admin/accounts", headers=H,
+                    json={"accounts": [{"login": "octo-1", "oauth_token": "gho_good1"}]})
+    res = r.json()["accounts"][0]
+    assert res["status"] == "logging_in"

@@ -27,11 +27,17 @@ _USER_STATUSES = {"active", "disabled"}
 _DEFAULT_WINDOW_DAYS = 30
 
 
-class ImportAccountReq(BaseModel):
+class NewAccount(BaseModel):
     login: str
-    oauth_token: str            # gho_ token (operator supplies)
+    # Long-lived credential (gho_/ghu_). Optional: an account may be added with
+    # no credential and authorized later via device-flow Re-login.
+    oauth_token: str | None = None
     plan: str = "enterprise"
     api_base: str = "https://api.enterprise.githubcopilot.com"
+
+
+class CreateAccountsReq(BaseModel):
+    accounts: list[NewAccount]
 
 
 class CreateUserReq(BaseModel):
@@ -86,13 +92,43 @@ def build_admin_router(ctx) -> APIRouter:
         return await ctx.repo.list_accounts()
 
     @router.post("/accounts")
-    async def import_account(req: ImportAccountReq,
-                             x_admin_token: str | None = Header(default=None)):
+    async def create_accounts(req: CreateAccountsReq,
+                              x_admin_token: str | None = Header(default=None)):
+        """Add one or more backend GHC accounts, validating each credential.
+
+        For every account the server probes the supplied long-lived credential
+        (empty/invalid/valid) and persists it with the resulting status, so the
+        operator can immediately Re-login (device flow) the ones that need it.
+        The credential itself is NEVER echoed back.
+        """
         require_admin(x_admin_token)
-        account_id = await ctx.repo.add_account(
-            req.login, req.oauth_token, plan=req.plan, api_base=req.api_base,
-            status="idle")
-        return {"id": account_id, "status": "idle"}
+        if not req.accounts:
+            raise HTTPException(status_code=400, detail="no accounts provided")
+        for a in req.accounts:
+            if not a.login or not a.login.strip():
+                raise HTTPException(status_code=400, detail="account login is required")
+
+        results = []
+        for a in req.accounts:
+            login = a.login.strip()
+            verdict = await ctx.validate_credential(
+                login=login, oauth_token=a.oauth_token, api_base=a.api_base)
+            account_id, status = await ctx.repo.create_account(
+                login, (a.oauth_token or "").strip() or None,
+                plan=a.plan, api_base=a.api_base,
+                status=verdict.status, last_error=verdict.detail)
+            # Report against the EFFECTIVE persisted status, which may differ from
+            # the fresh verdict when the upsert preserved existing state (an idle
+            # account re-submitted blank stays idle/usable; a bound account stays
+            # bound). ``last_error`` is only meaningful when not usable.
+            usable = status in ("idle", "bound")
+            results.append({
+                "id": account_id, "login": login, "status": status,
+                "valid": usable,
+                "last_error": None if usable else verdict.detail})
+        await ctx.sink.audit({"event": "accounts_created",
+                              "logins": [r["login"] for r in results]})
+        return {"accounts": results}
 
     @router.post("/users")
     async def create_user(req: CreateUserReq,

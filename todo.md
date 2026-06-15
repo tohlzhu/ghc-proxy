@@ -13,9 +13,8 @@
 
 待完成任务如下：
 
-1. `Front-end Users & Keys` 页面 Create user 后的 key 弹框中 `Copy` 按钮点击后页面没有任何提示，虽然确实复制了 key，应该有个复制成功的提示避免用户感受不到已复制。
-2. `Token Usage` 页面 `By model -- token share` 饼图鼠标划过的悬浮提示窗口是深蓝色背景、黑色字体，对比太不友好，很难看清文本。旁边 `By backend account — traffic` 柱状图的鼠标悬浮窗口字体对比就很清晰，请参考修正饼图的效果。
-3. 增加一个页面介绍客户端发起模型调用的例子，以静态页面呈现，展示 `gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex` 和 `claude-opus-4.8/claude-sonnet-4.6` 和 `gemini-3.5-flash` 和 `mai-code-1-flash-internal` 这些模型发起调用的示例 curl 命令；以及增加基于 GHC Proxy 端点做 Codex(配置 GPT 类模型，以 `gpt-5.5` 为例)/Claude Code(配置 Claude 类模型，以 `claude-opus-4.8` 为例) 本地配置的具体例子；注意在示例文本上增加 Copy 按钮方便复制。（Codex/Claude Code 环境的配置你可能无法实测，请搜索网络上的配置指导、以及探测当前服务器 `azureuser` 用户目录中的有关配置项）。
+1. `Backend GHC Accounts` 页面缺少 Create Account 按钮，需要允许用户在页面上添加 1 个或多个 GHC 账号，这些账户输入 GH 用户名和对应的长效凭证（凭证可以为空）；提交后服务器发测试请求验证长效凭证的有效性，对于有效凭证、空凭证、无效凭证相应标记正确的账号状态，以允许用户在页面点 re-login 触发 device flow 流程。
+2. `Client Examples` 页面默认 `Proxy base URL` 改用 `http://127.0.0.1:8080` ，这是当前项目默认部署的实际后端地址；该页面的所有 Copy 按钮边放一个 `Browser Test` 按钮，按钮功能是依据对应例子调用的文本从浏览器发起一次请求，将结果弹窗展示（注意要自动格式化，方便阅读）。
 
 ## 交付条件
 
@@ -34,14 +33,28 @@
 
 ## 交付状态（2026-06-15）
 
-| 任务 | 状态 | 实现 |
-|---|---|---|
-| 1. Create user key 弹框 Copy 提示 | ✅ | 新增通用 `CopyButton`（`frontend/src/components.tsx`），点击后即时回显「Copied!」约 1.5s 再复位；`KeyDialog` 改用之。HTTP 源下 `navigator.clipboard` 为 undefined，故加 `execCommand` 回退（`copyText()`），并把 Accounts 页「Copy email」一并接入，复制失败如实提示。 |
-| 2. 饼图 tooltip 对比度 | ✅ | `Usage.tsx` 抽出共享 `TOOLTIP_STYLE`（深底 + 浅色 `itemStyle`/`labelStyle`），三图统一；修复饼图 tooltip 近黑色文字不可读问题。顺带把饼图 `<Cell>` 的 key 由数组下标改为 `entry.name`，避免数据刷新后扇区配色错位。 |
-| 3. Examples 页（curl + Codex/Claude Code 配置） | ✅ | 新增 `pages/Examples.tsx` + 纯函数 `examples.ts`（含 vitest 10 项）；9 个模型 curl **按上游实测可服务端点路由**（GPT-5.x+mai→`/v1/responses`，gemini→`/v1/chat/completions`，Claude→`/v1/messages`），含 Codex `config.toml`（gpt-5.5）与 Claude Code 环境变量（claude-opus-4.8）配置；每段带 Copy 按钮；接入侧栏与路由。 |
+两项任务均已实现，前后端功能匹配，全部测试通过。
 
-**测试**：后端 `pytest` 158 项全绿；前端 `vitest` 16 项全绿（email 6 + examples 10）；`npm run build`（严格 tsc）exit 0。
-**Azure 部署测试**：rg-dev2（japaneast）VM docker-compose 全栈重建上线，console 镜像产物哈希与本地构建一致；用 Examples 生成的 curl 形态实测 **9/9 模型 HTTP 200**（gho_ 凭证经 token service 解析直连上游）。
-**占位符**：示例源码与文档不含任何真实 token/租户 ID；`.gitignore` 已排除 `frontend/node_modules/`、`frontend/dist/`。
+### ✅ 任务 1：Accounts 页 Create Account（批量添加 + 凭证校验）
 
-> **无法自动测试的部分**：①Codex / Claude Code 两个客户端**配置**（`config.toml` / 环境变量）无法在本环境实跑这两个 CLI 验证端到端——但其指向的代理端点（`/v1/responses`、`/v1/messages`）已用等价 curl 实测 200，配置字段对照官方文档（`developers.openai.com/codex/config-reference`）与本机 `~/.codex/config.toml`、`~/.copilot` 现状。②device-flow 浏览器授权环节无人配合，未实跑（既有功能，本需求未改动）；测试时 GHC 账号凭证沿用本机已登录的 `gho_`，账号末态保持 `idle`，测试用户已停用并吊销其全部 Key。
+- 前端 `Accounts.tsx` 新增 **Create Account** 按钮与弹窗：可动态增删多行，每行输入 GH 用户名 + **可选**长效凭证（`type=password`）；提交到 `POST /admin/accounts`，回显每个账号校验结果（`idle`/`quarantined`）并提示对 `quarantined` 行去点 Re-login。
+- 后端 `POST /admin/accounts` 改为批量 `{accounts:[{login, oauth_token?, plan?, api_base?}]}`；新增 `credential/validate.py::validate_credential`——复用 token service 解析 bearer + `GET /models` 探测（与 refresher 同源逻辑）：**有效→idle、空/无效/上游拒绝→quarantined、暂态(5xx/429/网络)→quarantined（结论不明绝不乐观置 idle）**。新增 `repo.create_account`（加密入库，空凭证存 NULL，bound 账号保留不降级）。
+- **凭证只接收、校验、加密入库，响应/日志绝不回显**（仅返回 `{id,login,status,valid,last_error}`）。
+- 校验逻辑已用**本机真实 `gho_` 凭证**实测：有效→idle、空→quarantined（不打网络）、伪造→quarantined（换取端点 401）。
+
+### ✅ 任务 2：Examples 页默认 URL + Browser Test
+
+- 默认 `Proxy base URL` 改为 `http://127.0.0.1:8080`（`DEFAULT_BASE_URL`，本项目默认部署地址）。
+- 每段 curl 示例的 Copy 按钮边新增 **Browser Test** 按钮：依据该例子同源的请求描述符（`Snippet.request`，与 curl 单一真相同源）从浏览器 `fetch` 发起同一请求，响应经 `prettyPrintBody`/`formatBrowserTestResult` **自动格式化**（JSON 缩进 + HTTP 状态摘要）后弹窗展示；失败给出 `formatBrowserTestError` 排错指引。
+- 为支持跨源调用，proxy 应用挂载可配置 `CORSMiddleware`（`server.cors_allow_origins`，默认 `*`）。
+
+### 测试与部署
+
+- 后端 `pytest`：**180 项全绿**（含凭证校验 / Create Account / CORS 新增 22 项）。
+- 前端 `npm test`（vitest）：**29 项全绿**；`npm run build`（tsc 严格 + Vite）通过。
+- Azure `rg-dev2`（japaneast）docker-compose 全栈经 VNet Peering 重新部署本次变更并端到端验证（详见 README“测试与部署状态”）。
+
+### 无法自动测试的部分
+
+- **Device Flow 浏览器授权**：`Re-login` 的 `start` 能成功取得 device code，但 `poll` 需要人类在浏览器打开 `verification_uri` 输入 `user_code` 完成授权——本次测试无人配合，故只验证到「成功取得 device code」为止，授权完成后的 `poll→idle` 路径由单测（`FakeDeviceFlow`）覆盖。
+- **Browser Test 的真实浏览器交互**：按钮逻辑（请求构造、CORS、响应格式化）已由后端 CORS 测试 + 前端纯函数单测覆盖，并经 curl 形态对部署 proxy 实测 9/9 模型 200；但「在真实浏览器里点击按钮并看到弹窗」这一 UI 交互无法在无头环境自动化。

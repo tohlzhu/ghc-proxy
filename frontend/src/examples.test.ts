@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { EXAMPLE_MODELS, buildExamples } from "./examples";
+import {
+  DEFAULT_BASE_URL,
+  EXAMPLE_MODELS,
+  buildExamples,
+  formatBrowserTestError,
+  formatBrowserTestResult,
+  prettyPrintBody,
+} from "./examples";
 
 const opts = { baseUrl: "http://proxy.example:8080", apiKey: "ghcp_PLACEHOLDER_KEY" };
 
@@ -128,5 +135,117 @@ describe("buildExamples", () => {
       .flatMap((g) => g.snippets)
       .map((s) => s.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("attaches a replayable request to every curl snippet that matches the curl", () => {
+    const curls = buildExamples(opts)
+      .flatMap((g) => g.snippets)
+      .filter((s) => s.code.startsWith("curl"));
+    expect(curls.length).toBe(EXAMPLE_MODELS.length);
+    for (const s of curls) {
+      expect(s.request, `${s.id} should carry a request`).toBeTruthy();
+      const req = s.request!;
+      // the curl must hit the same URL and (for POST) the same body the request uses
+      expect(s.code).toContain(req.url);
+      if (req.method === "POST") {
+        expect(req.body).toBeTruthy();
+        expect(s.code).toContain(req.body!);
+      }
+      // headers in the request appear in the curl as -H lines
+      for (const [k, v] of Object.entries(req.headers)) {
+        expect(s.code).toContain(`${k}: ${v}`);
+      }
+    }
+  });
+
+  it("routes each request descriptor to the upstream-served endpoint and dialect", () => {
+    const snippets = buildExamples(opts).flatMap((g) => g.snippets);
+    const reqOf = (model: string) =>
+      snippets.find((s) => s.code.includes(`"model":"${model}"`))!.request!;
+    // responses dialect: /v1/responses + Bearer + input
+    const gpt = reqOf("gpt-5.5");
+    expect(gpt.url).toBe(`${opts.baseUrl}/v1/responses`);
+    expect(gpt.headers.authorization).toContain("Bearer");
+    expect(gpt.body).toContain('"input"');
+    // chat dialect: /v1/chat/completions + Bearer + messages
+    const gem = reqOf("gemini-3.5-flash");
+    expect(gem.url).toBe(`${opts.baseUrl}/v1/chat/completions`);
+    expect(gem.body).toContain('"messages"');
+    // anthropic dialect: /v1/messages + x-api-key + max_tokens
+    const claude = reqOf("claude-opus-4.8");
+    expect(claude.url).toBe(`${opts.baseUrl}/v1/messages`);
+    expect(claude.headers["x-api-key"]).toBeTruthy();
+    expect(claude.body).toContain("max_tokens");
+  });
+
+  it("does not attach a request to config (toml/env) snippets", () => {
+    const configs = buildExamples(opts)
+      .flatMap((g) => g.snippets)
+      .filter((s) => !s.code.startsWith("curl"));
+    expect(configs.length).toBeGreaterThan(0);
+    for (const s of configs) expect(s.request).toBeUndefined();
+  });
+});
+
+describe("DEFAULT_BASE_URL", () => {
+  it("is the project's actual default local proxy address", () => {
+    expect(DEFAULT_BASE_URL).toBe("http://127.0.0.1:8080");
+  });
+
+  it("is what buildExamples uses when given the default base", () => {
+    const groups = buildExamples({ baseUrl: DEFAULT_BASE_URL, apiKey: "ghcp_x" });
+    const first = groups[0].snippets[0];
+    expect(first.request!.url.startsWith(DEFAULT_BASE_URL)).toBe(true);
+  });
+});
+
+describe("prettyPrintBody", () => {
+  it("re-indents JSON for readability", () => {
+    const out = prettyPrintBody('{"a":1,"b":{"c":2}}', "application/json");
+    expect(out).toBe('{\n  "a": 1,\n  "b": {\n    "c": 2\n  }\n}');
+  });
+
+  it("detects JSON even without a content-type", () => {
+    expect(prettyPrintBody('[1,2,3]')).toBe("[\n  1,\n  2,\n  3\n]");
+  });
+
+  it("passes non-JSON text through trimmed", () => {
+    expect(prettyPrintBody("  not json  ", "text/plain")).toBe("not json");
+  });
+
+  it("falls back to raw text when content-type lies about JSON", () => {
+    expect(prettyPrintBody("oops not json", "application/json")).toBe("oops not json");
+  });
+});
+
+describe("formatBrowserTestResult", () => {
+  it("marks 2xx as ok with a checkmark summary", () => {
+    const r = formatBrowserTestResult(200, "OK", '{"hello":"world"}', "application/json");
+    expect(r.ok).toBe(true);
+    expect(r.status).toBe(200);
+    expect(r.summary).toContain("200");
+    expect(r.formattedBody).toContain('"hello": "world"');
+  });
+
+  it("marks non-2xx as not ok and still formats the body", () => {
+    const r = formatBrowserTestResult(401, "Unauthorized", '{"error":"nope"}');
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain("401");
+    expect(r.formattedBody).toContain('"error": "nope"');
+  });
+
+  it("shows a placeholder for an empty body", () => {
+    const r = formatBrowserTestResult(204, "No Content", "");
+    expect(r.formattedBody).toContain("empty");
+  });
+});
+
+describe("formatBrowserTestError", () => {
+  it("reports a non-completing request with guidance and null status", () => {
+    const r = formatBrowserTestError(new TypeError("Failed to fetch"));
+    expect(r.ok).toBe(false);
+    expect(r.status).toBeNull();
+    expect(r.formattedBody).toContain("Failed to fetch");
+    expect(r.formattedBody.toLowerCase()).toContain("cors");
   });
 });

@@ -350,6 +350,7 @@ src/ghcproxy/
 │   ├── headers.py              # 每请求派生 X-Initiator（user/agent）与 Copilot-Vision-Request
 │   ├── token_service.py        # 两级 token 自适应：copilot_internal/v2/token 换取+缓存+刷新，404→直连
 │   ├── device_flow.py          # GitHub Device Flow（吐 user_code，轮询取长效 token）
+│   ├── validate.py             # 凭证按需校验（Create Account 用）：解析 bearer + GET /models → idle/quarantined 判定
 │   └── refresher.py            # token B 刷新 + 存活性校验 worker（抢锁单例 + 心跳）
 ├── router/binding.py           # 1:1 粘性绑定与空闲账号原子分配 + 失效改路由
 ├── proxy/
@@ -361,22 +362,22 @@ src/ghcproxy/
 ├── observability/
 │   ├── sink.py                 # Kafka 生产者（prompt/usage/audit）+ Null 兜底
 │   └── metrics.py              # Prometheus 指标
-├── admin/api.py                # 操作人员 API：账号导入/登录/轮询、用量聚合、用户与 Key、账号状态、绑定
+├── admin/api.py                # 操作人员 API：账号创建(批量+校验)/登录/轮询、用量聚合、用户与 Key、账号状态、绑定
 └── db/{repo.py,schema.sql}     # asyncpg 仓储（FOR UPDATE SKIP LOCKED）+ DDL
 
 frontend/                       # 运维管理面板（React + Vite + TS + Recharts）SPA
 ├── Dockerfile                  # 构建 SPA → nginx 托管（独立镜像）
 ├── nginx.conf                  # SPA history fallback + /admin 反向代理（请求时 DNS 解析）
 └── src/                        # api.ts 封装 + components.tsx（Modal/KeyDialog/CopyButton）
-    ├── email.ts / examples.ts   #   纯函数文案/示例（各含 vitest：buildReloginEmail / buildExamples）
-    └── pages/*                  #   Login / Usage / Bindings / Users / Accounts / Examples
+    ├── email.ts / examples.ts   #   纯函数文案/示例（各含 vitest：buildReloginEmail / buildExamples + Browser Test 请求描述符/格式化）
+    └── pages/*                  #   Login / Usage / Bindings / Users / Accounts（含 Create Account）/ Examples（含 Browser Test）
 
 deploy/
 ├── docker/docker-compose.yaml  # 全栈：PG + Redis + Kafka + proxy + refresher + console
 └── k8s/                        # namespace / config+secret / proxy(Deploy+Svc+HPA) / refresher / console
 ```
 
-> 该实现已通过 140 项单元/接口测试（含 token service 两级换取、请求头动态派生、upstream 接线、面板 admin 端点），并在本地与 **Azure（rg-dev2，VNet 内）docker-compose 全栈**中经 `CopilotTokenService` 解析后用真实凭证跑通 GPT 与 Claude 调用（OpenAI `/chat/completions` 与 Anthropic `/v1/messages` 均验证，prompt cache 命中实测）。
+> 该实现已通过 180 项后端单元/接口测试（含 token service 两级换取、请求头动态派生、upstream 接线、面板 admin 端点、凭证按需校验 `validate_credential`、Create Account 批量导入+校验、CORS）+ 29 项前端 vitest，并在本地与 **Azure（rg-dev2，VNet 内）docker-compose 全栈**中经 `CopilotTokenService` 解析后用真实凭证跑通 GPT 与 Claude 调用（OpenAI `/chat/completions` 与 Anthropic `/v1/messages` 均验证，prompt cache 命中实测）。
 > `examples/` 保留早期 TypeScript 说明性骨架，仅供对照，非运行产物。
 
 ---
@@ -411,12 +412,18 @@ React + Vite + TypeScript（图表用 Recharts）静态产物由 nginx 托管，
 | **轮换 Key** | `POST /admin/keys/{key_id}/rotate` | 吊销旧 Key + 以同元数据签发新 Key，明文仅此一次返回。 |
 | **吊销 Key** | `POST /admin/keys/{key_id}/revoke` | 置 `status=revoked`。 |
 | **账号池列表** | `GET /admin/accounts` | 扩展列：login/plan/api_base/status/last_error/last_seen_at/refresh_at/updated_at。 |
+| **创建账号（批量+校验）** | `POST /admin/accounts` | 请求体 `{accounts:[{login, oauth_token?, plan?, api_base?}]}`，一次添加一个或多个账号。**对每个凭证发测试请求校验**（`validate_credential`，复用 token service 解析 bearer + `GET /models` 探测，与 refresher 同源）：有效→`idle`，空/无效/上游拒绝→`quarantined`（待 Re-login），暂态(5xx/429/网络/换取暂态)→`quarantined`（结论不明、绝不乐观置 idle）。空批/空 login 返回 400。**响应只含 `{id,login,status,valid,last_error}`，绝不回显凭证**；凭证经 `repo.create_account` 加密入库。重提同名账号（upsert）时**不破坏既有可用状态**：空凭证用 `COALESCE` 不覆盖既有凭证（空白重提是 no-op 而非清空）；`bound`/`logging_in` 账号保持原状态（用户在用 / device flow 进行中）；空白重提到已有凭证的账号保留其当前状态；其余才套用校验判定。`valid`/`status` 按**实际落库状态**回报（非仅凭新判定）。 |
 | **变更账号状态** | `PATCH /admin/accounts/{account_id}/status` | 操作人员可置 `idle|disabled|quarantined`（如解除隔离回 idle、停用账号）；系统态 `logging_in/bound` 不可手动设置，非法值 400。 |
 | **绑定列表** | `GET /admin/bindings` | join `bindings`+`users`+`accounts`：user/account/status/bound_at/last_active_at。 |
 | **手动解绑** | `POST /admin/bindings/{user_id}/release` | 复用 `release_binding`，bound 账号回 idle，发 `binding_released` 审计。 |
 | **Device Flow（既有）** | `POST /admin/accounts/{login}/login/{start,poll}` | 失效账号重登：`start` 返回 `user_code`/`verification_uri`，前端据此生成邮件文案；`poll` 轮询授权完成。`start` 在 `client_id` 未配置/上游报错时返回 **502 + 可读 detail**（非 501 仅表示未启用 device flow）。 |
 
 > 用量查询的 `from`/`to` 为可选日期参数，缺省取最近 30 天；非法日期返回 400。
+
+> **CORS（为 Examples 的 Browser Test）**：proxy 应用挂载可配置的 `CORSMiddleware`（`server.cors_allow_origins`，
+> 默认 `["*"]`，`allow_methods/headers=*`、`allow_credentials=False`——proxy 以 bearer/x-api-key 鉴权而非 cookie）。
+> 这样 Examples 页的「Browser Test」可从 console/vite 来源跨源 `fetch` 既有 `/v1/*` 端点；生产可经
+> `GHCPROXY_SERVER__CORS_ALLOW_ORIGINS` 收紧到 console 来源。Browser Test **不新增任何后端端点**。
 
 ### 11.3 页面与数据流
 
@@ -428,8 +435,10 @@ Operator browser ──(X-Admin-Token, 同源)──▶ [console nginx] ──/a
 - **Usage**：四维可视化——日趋势折线、模型占比饼图、账号流量柱状、用户排行表格，附时间窗选择。所有图表 tooltip 统一用同一份 `TOOLTIP_STYLE`（深色背景 `#1a1d27` + 浅色文字 `#e4e7ee`，含 `itemStyle`/`labelStyle`）。Recharts 默认以「系列颜色」着色 tooltip 文字：柱状/折线有亮色命名系列故清晰，而饼图无命名系列会回退成近黑色文字、在深色底上几乎不可读——显式 pin 浅色文字即修复，并令三图对比一致。
 - **Bindings**：1:1 绑定表 + 手动解绑。
 - **Users & Keys**：用户卡片 + Key 元数据表；创建/新增/轮换/吊销；明文 Key 用 copy-once 弹窗仅展示一次。弹窗的 **Copy** 按钮复用通用 `CopyButton`（`components.tsx`）——点击写入剪贴板后即时把按钮文案切换为「Copied!」约 1.5s 再复位（剪贴板写入本身无声，避免用户感受不到已复制；卸载时清理定时器）。
-- **Accounts**：账号表 + 状态操作（解除隔离/停用/启用）+ **Re-login（Device Flow）弹窗**。弹窗在成功发起 Device Flow 后，由 `buildReloginEmail()`（`frontend/src/email.ts`，纯函数、含单测）渲染一封**专业、礼貌的邮件文案**——内含 `verification_uri`、`user_code` 与有效期（分钟），引导用户在浏览器完成授权；提供 **「Copy email」** 按钮一键复制整封邮件（Subject + 正文）供操作人员转发，并保留 verification_uri/user_code 速查与「Poll」轮询。邮件文案不含 device_code/session_id/account_id 等内部标识。
-- **Examples**：**纯静态客户端接入参考页，不调用任何 API**。内容由纯函数 `buildExamples({baseUrl, apiKey})`（`frontend/src/examples.ts`，含 vitest）生成：(1) 每个文档模型一段 curl，**端点按上游实际可服务的路径选择**（已对部署的 proxy 实测，2026-06-15，9/9 模型 HTTP 200）——GPT-5.x 家族（`gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`）与 `mai-code-1-flash-internal` 走 `POST /v1/responses`（`authorization: Bearer`，请求体含 `input`；这些模型在 `/chat/completions` 上 4xx `unsupported_api_for_model`）；`gemini-3.5-flash` 走 `POST /v1/chat/completions`（`Bearer` + `messages`；它在 `/responses` 上 4xx）；`claude-opus-4.8/claude-sonnet-4.6` 走 Anthropic 方言 `POST /v1/messages`（`x-api-key` + `messages` + `max_tokens`）；(2) **Codex** 本地配置（`~/.codex/config.toml` 自定义 OpenAI 兼容 provider，`base_url=<proxy>/v1`、`wire_api="responses"`、`env_key` 指向放 key 的环境变量，以 `gpt-5.5` 为例，走 `/v1/responses`）；(3) **Claude Code** 本地配置（环境变量 `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`/`ANTHROPIC_MODEL`，以 `claude-opus-4.8` 为例，走 `/v1/messages`）。页面提供 base URL / key 输入框（默认 base URL 取 `window.location.origin`，key 留空则用占位符 `ghcp_<your-key>`，**值只留在浏览器、不外发**），每段示例右上角带复用 `CopyButton` 的复制按钮。示例文本一律不含真实 token。
+- **Accounts**：**Create Account（新增）** + 账号表 + 状态操作（解除隔离/停用/启用）+ **Re-login（Device Flow）弹窗**。
+  - **Create Account 弹窗**：可动态增删多行（每行 GH 用户名 + **可选**长效凭证，凭证输入框为 `type=password`），一次提交一个或多个账号到 `POST /admin/accounts`。服务器对每个凭证发测试请求校验，返回 `{login,status,valid,last_error}` 列表并即时回显结果（`idle`/`quarantined`）；提示操作人员对 `quarantined` 行去点 Re-login。前端构造的请求体仅含 `{login, oauth_token?}`，**凭证既不回显也不写日志**。
+  - **Re-login 弹窗**：成功发起 Device Flow 后，由 `buildReloginEmail()`（`frontend/src/email.ts`，纯函数、含单测）渲染一封**专业、礼貌的邮件文案**——内含 `verification_uri`、`user_code` 与有效期（分钟），引导用户在浏览器完成授权；提供 **「Copy email」** 按钮一键复制整封邮件（Subject + 正文）供操作人员转发，并保留 verification_uri/user_code 速查与「Poll」轮询。邮件文案不含 device_code/session_id/account_id 等内部标识。
+- **Examples**：客户端接入参考页。curl/config 文案由纯函数 `buildExamples({baseUrl, apiKey})`（`frontend/src/examples.ts`，含 vitest）生成：(1) 每个文档模型一段 curl，**端点按上游实际可服务的路径选择**（已对部署的 proxy 实测，2026-06-15，9/9 模型 HTTP 200）——GPT-5.x 家族（`gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`）与 `mai-code-1-flash-internal` 走 `POST /v1/responses`（`authorization: Bearer`，请求体含 `input`；这些模型在 `/chat/completions` 上 4xx `unsupported_api_for_model`）；`gemini-3.5-flash` 走 `POST /v1/chat/completions`（`Bearer` + `messages`；它在 `/responses` 上 4xx）；`claude-opus-4.8/claude-sonnet-4.6` 走 Anthropic 方言 `POST /v1/messages`（`x-api-key` + `messages` + `max_tokens`）；(2) **Codex** 本地配置（`~/.codex/config.toml` 自定义 OpenAI 兼容 provider，`base_url=<proxy>/v1`、`wire_api="responses"`、`env_key` 指向放 key 的环境变量，以 `gpt-5.5` 为例，走 `/v1/responses`）；(3) **Claude Code** 本地配置（环境变量 `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`/`ANTHROPIC_MODEL`，以 `claude-opus-4.8` 为例，走 `/v1/messages`）。**默认 base URL 为 `http://127.0.0.1:8080`（`DEFAULT_BASE_URL`，本项目默认部署地址）**，key 留空则用占位符 `ghcp_YOUR_KEY`，**值只留在浏览器、不外发**。每段 curl 示例右上角除复用 `CopyButton` 的复制按钮外，新增 **Browser Test** 按钮：依据该 curl 同源的请求描述符（`Snippet.request`，与 curl 单一真相同源）从浏览器 `fetch` 发起同一请求，将响应经 `prettyPrintBody`/`formatBrowserTestResult`（纯函数、含单测）**自动格式化**（JSON 缩进 + HTTP 状态摘要）后弹窗展示；请求失败（CORS/网络/混合内容）则给出 `formatBrowserTestError` 的可读排错指引。config（toml/env）示例不带 Browser Test（描述本地配置而非单次请求）。示例文本一律不含真实 token。
 
 ### 11.4 非目标（与既有项目范围一致）
 

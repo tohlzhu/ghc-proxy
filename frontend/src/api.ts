@@ -122,6 +122,19 @@ export interface IssuedKey {
   name?: string | null;
   api_key: string; // plaintext — shown once
 }
+export interface NewAccountInput {
+  login: string;
+  oauth_token?: string; // long-lived credential; optional (may Re-login later)
+  plan?: string;
+  api_base?: string;
+}
+export interface CreatedAccount {
+  id: string;
+  login: string;
+  status: string; // validated status: idle | quarantined | bound
+  valid: boolean;
+  last_error: string | null;
+}
 export interface DeviceFlowStart {
   login: string;
   account_id: string;
@@ -174,6 +187,11 @@ export const api = {
     request<unknown>(`/keys/${keyId}/revoke`, { method: "POST" }),
 
   listAccounts: () => request<AccountRow[]>("/accounts"),
+  createAccounts: (accounts: NewAccountInput[]) =>
+    request<{ accounts: CreatedAccount[] }>("/accounts", {
+      method: "POST",
+      body: JSON.stringify({ accounts }),
+    }),
   setAccountStatus: (accountId: string, status: string) =>
     request<unknown>(`/accounts/${accountId}/status`, {
       method: "PATCH",

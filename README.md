@@ -92,11 +92,13 @@ token 解析与缓存由 `CopilotTokenService` 负责：换取所得 token B 在
 | **Usage** | token 用量四维可视化：按时间趋势（折线）、按模型占比（饼图）、按后端账号分布（柱状）、按前端用户排行（表格）。读取 `usage_rollup`，**不读 prompt 明细**。图表 tooltip 统一用深色背景 + 浅色文字（`TOOLTIP_STYLE`），饼图/柱状/折线对比一致清晰。 | `GET /admin/usage/{timeseries,by-user,by-account,by-model}?from&to` |
 | **Bindings** | 查看「用户 ↔ 账号」1:1 粘性绑定（状态/绑定时间/最近活跃），支持手动解绑使账号回 idle。 | `GET /admin/bindings`、`POST /admin/bindings/{user_id}/release` |
 | **Users & Keys** | 列出用户与名下 Key（**仅元数据，不回显明文/哈希**）；创建用户并签发默认 Key；新增 / 轮换 / 吊销 Key；停用 / 启用用户。明文 Key **仅签发瞬间一次性返回**，copy-once 弹窗的 **Copy** 按钮点击后即时回显「Copied!」。 | `GET /admin/users`、`PATCH /admin/users/{id}`、`POST /admin/users/{id}/keys`、`POST /admin/keys/{id}/{rotate,revoke}` |
-| **Accounts** | 查看账号池（login/plan/api_base/status/last_error/last_seen/下次刷新）；变更状态（disable / 解除 quarantine 回 idle）；对失效账号点 **Re-login** 发起 Device Flow，弹窗生成一封**可一键复制的专业邮件**（含 `verification_uri`、`user_code`、有效期）供操作人员转发给用户完成浏览器授权，再「Poll」轮询直至账号回 idle。 | `GET /admin/accounts`、`PATCH /admin/accounts/{id}/status`、`POST /admin/accounts/{login}/login/{start,poll}` |
-| **Examples** | **纯静态参考页**（不调用任何 API）：列出 `gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`、`claude-opus-4.8/claude-sonnet-4.6`、`gemini-3.5-flash`、`mai-code-1-flash-internal` 各模型的 curl 示例，**端点按上游实测可服务路径选择**（GPT-5.x + `mai-code` 走 `/v1/responses`+`Bearer`，`gemini` 走 `/v1/chat/completions`+`Bearer`，Claude 走 `/v1/messages`+`x-api-key`；已对部署 proxy 实测 9/9 模型 200），以及 Codex(`config.toml`，以 `gpt-5.5` 为例) 与 Claude Code(环境变量，以 `claude-opus-4.8` 为例) 指向本代理端点的本地配置。可填入自有 base URL / key（仅留在浏览器），每段示例带即时回显的 **Copy** 按钮。 | 无（前端静态渲染，内容由纯函数 `frontend/src/examples.ts` 生成并单测） |
+| **Accounts** | **Create Account**：一次添加一个或多个后端 GHC 账号（输入 GH 用户名 + **可选**长效凭证）；提交后服务器对每个凭证发测试请求校验有效性——有效→`idle`、空/无效→`quarantined`（待 Re-login），结果即时回显（**绝不回显凭证**）。查看账号池（login/plan/api_base/status/last_error/last_seen/下次刷新）；变更状态（disable / 解除 quarantine 回 idle）；对失效账号点 **Re-login** 发起 Device Flow，弹窗生成一封**可一键复制的专业邮件**（含 `verification_uri`、`user_code`、有效期）供操作人员转发给用户完成浏览器授权，再「Poll」轮询直至账号回 idle。 | `GET /admin/accounts`、`POST /admin/accounts`（批量创建+校验）、`PATCH /admin/accounts/{id}/status`、`POST /admin/accounts/{login}/login/{start,poll}` |
+| **Examples** | 客户端接入参考页：列出 `gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`、`claude-opus-4.8/claude-sonnet-4.6`、`gemini-3.5-flash`、`mai-code-1-flash-internal` 各模型的 curl 示例，**端点按上游实测可服务路径选择**（GPT-5.x + `mai-code` 走 `/v1/responses`+`Bearer`，`gemini` 走 `/v1/chat/completions`+`Bearer`，Claude 走 `/v1/messages`+`x-api-key`；已对部署 proxy 实测 9/9 模型 200），以及 Codex(`config.toml`，以 `gpt-5.5` 为例) 与 Claude Code(环境变量，以 `claude-opus-4.8` 为例) 指向本代理端点的本地配置。默认 `Proxy base URL` 为 `http://127.0.0.1:8080`（本项目默认部署地址），可填入自有 base URL / key（仅留在浏览器）。每段 curl 示例边除 **Copy** 按钮外还有 **Browser Test** 按钮：从浏览器按该例子原样发起一次请求（`fetch`），将结果**自动格式化**（JSON 缩进）后弹窗展示。 | curl/config 文案由纯函数 `frontend/src/examples.ts` 生成并单测；Browser Test 经 proxy 的 CORS（`GHCPROXY_SERVER__CORS_ALLOW_ORIGINS`，默认 `*`）跨源调用既有 `/v1/*` 端点 |
 
-> 所有新增端点继续走 `require_admin`（静态 admin token）鉴权。Key 一律只存哈希（`api_keys.key_hash`），
-> 面板任何场景都不回显明文或哈希，明文仅在签发瞬间返回一次。Examples 页为纯静态，不引入任何新后端端点。
+> 所有 admin 端点继续走 `require_admin`（静态 admin token）鉴权。Key 一律只存哈希（`api_keys.key_hash`），
+> 面板任何场景都不回显明文或哈希，明文仅在签发瞬间返回一次；后端账号长效凭证同理——只接收、校验、加密入库，**绝不回显**。
+> Examples 页的 Browser Test 不新增后端端点，仅以浏览器 `fetch` 复用既有 `/v1/*`；为支持跨源调用，proxy 启用可配置 CORS
+> （`GHCPROXY_SERVER__CORS_ALLOW_ORIGINS`，默认 `*`，生产可收紧到 console 来源）。
 
 ### 本地开发面板
 
@@ -156,11 +158,15 @@ ADMIN_TOKEN=my_admin_token \
 docker compose up -d --build
 # 管理面板：浏览 http://localhost:8081，用 my_admin_token 登录
 
-# 2) 导入一个 GHC 账号（长效凭证由操作人员经 Device Flow 取得；这里直接导入）
-#    oauth_token 可为 gho_（CLI 客户端，直连）或 ghu_（编辑器客户端，自动换取 token B）
+# 2) 添加一个或多个 GHC 账号（也可在管理面板 Accounts 页点 “Create Account”）。
+#    服务器对每个 oauth_token 发测试请求校验：有效→idle，空/无效→quarantined（待 Re-login）。
+#    oauth_token 可为 gho_（CLI 客户端，直连）或 ghu_（编辑器客户端，自动换取 token B），亦可留空/省略。
 curl -X POST localhost:8080/admin/accounts -H "x-admin-token: my_admin_token" \
   -H 'content-type: application/json' \
-  -d '{"login":"<github-login>","oauth_token":"<gho_或ghu_token>","plan":"enterprise"}'
+  -d '{"accounts":[
+        {"login":"<github-login>","oauth_token":"<gho_或ghu_token>","plan":"enterprise"},
+        {"login":"<another-login>"}
+      ]}'
 
 # 3) 创建用户并签发代理 Key（明文 Key 仅此一次返回）
 curl -X POST localhost:8080/admin/users -H "x-admin-token: my_admin_token" \
@@ -188,7 +194,7 @@ curl localhost:8080/v1/messages -H "x-api-key: ghcp_<key>" \
 
 ```bash
 pip install -e ".[dev]"
-pytest -q          # 158 项单元/接口测试，无需外部依赖（含 token service 两级换取 / 请求头派生 / Device Flow / 面板 admin 端点）
+pytest -q          # 180 项单元/接口测试，无需外部依赖（含 token service 两级换取 / 请求头派生 / Device Flow / 面板 admin 端点 / 凭证校验 / Create Account / CORS）
 
 # 面板前端：构建 + 单测（需 Node 18+）
 cd frontend && npm install && npm run build && npm test
@@ -201,10 +207,10 @@ cd frontend && npm install && npm run build && npm test
 | 项 | 状态 | 说明 |
 |---|---|---|
 | 可行性（凭证机制） | ✅ | 两级 token 自适应：实测 `gho_`（CLI 客户端）换取端点 404→直连作 Bearer，GPT/Claude/models 均 200；编辑器客户端 `ghu_` 换取 token B 路径由 token service 实现并单测覆盖。 |
-| 单元 + 接口测试 | ✅ | `pytest` 158 项全绿（crypto / 绑定 / 转发改路由 / 流式错误处理 / Device Flow（含 client_id 占位符守卫 + start 502 映射）/ 用量解析 / 鉴权 / 配置 / 接口 / **token service 两级换取** / **请求头动态派生** / **upstream 接线** / 面板 admin 端点）。 |
-| 面板前端构建 + 单测 | ✅ | `npm run build` 通过（tsc 严格模式 + Vite 产物）；`npm test` vitest 16 项全绿（Re-login 邮件文案 `buildReloginEmail` 6 项 + Examples 示例内容/端点路由 `buildExamples` 10 项）。 |
+| 单元 + 接口测试 | ✅ | `pytest` 180 项全绿（crypto / 绑定 / 转发改路由 / 流式错误处理 / Device Flow（含 client_id 占位符守卫 + start 502 映射）/ 用量解析 / 鉴权 / 配置 / 接口 / **token service 两级换取** / **请求头动态派生** / **upstream 接线** / 面板 admin 端点 / **凭证校验 `validate_credential`（空/有效/无效/暂态）** / **Create Account 批量导入+校验** / **CORS 预检+实际请求**）。 |
+| 面板前端构建 + 单测 | ✅ | `npm run build` 通过（tsc 严格模式 + Vite 产物）；`npm test` vitest 29 项全绿（Re-login 邮件文案 `buildReloginEmail` 6 项 + Examples 示例内容/端点路由/请求描述符/响应格式化 `buildExamples`·`prettyPrintBody`·`formatBrowserTestResult` 23 项）。 |
 | 本地全栈集成 | ✅ | docker-compose 全栈，真实长效凭证经 token service 解析后跑通 GPT + Claude（OpenAI 与 Anthropic 两种协议）+ 流式 + 用量入库 + Kafka 事件；prompt cache 命中实测（`cached_tokens`>0）。 |
-| Azure 云端部署 | ✅ | `rg-dev2`（japaneast）VM 全栈（含 console 面板）；从 `vnet-dev-jpe` 经 VNet Peering 内网调用 GPT/Claude 通过；面板经 admin token 调通各端点。**2026-06-15 重新部署本次变更**：Examples 页随重建的 console 镜像上线，并用 Examples 生成的 curl 形态实测 9 个文档模型全部 HTTP 200（GPT-5.x/mai→`/responses`，gemini→`/chat/completions`，Claude→`/v1/messages`）。 |
+| Azure 云端部署 | ✅ | `rg-dev2`（japaneast）VM 全栈（含 console 面板）；从 `vnet-dev-jpe` 经 VNet Peering 内网调用 GPT/Claude 通过；面板经 admin token 调通各端点。**2026-06-15 重新部署本次变更**（重建 proxy + console 镜像）：① **Create Account** 实测——用**本机真实 `gho_` 凭证**经 `POST /admin/accounts` 校验为 `idle`、空凭证/伪造凭证为 `quarantined`（含可读 last_error），凭证不回显；② **Browser Test/CORS** 实测——带 `Origin` 头按 Examples 生成的 curl 形态调用，GPT(`/responses`)/Claude(`/v1/messages`)/gemini(`/chat/completions`)均 HTTP 200 且响应含 `access-control-allow-origin`；③ console 新包已上线（含 “Create Account”/“Browser Test”/默认 `127.0.0.1:8080`）。 |
 
 > Kafka 仅做日志/用量/审计的**生产**端；消费与数据分析不属于本项目范围（见 `todo.md`）。
 

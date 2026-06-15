@@ -288,6 +288,37 @@ def test_admin_device_flow_start_and_poll_persists_authorized_account():
     assert ctx.sink.audit_events[0]["event"] == "login_authorized"
 
 
+def test_cors_preflight_allows_browser_test_request():
+    # The Examples page "Browser Test" button fetches the proxy cross-origin
+    # (console/vite origin -> proxy origin) with auth + content-type headers,
+    # which triggers a CORS preflight. The proxy must answer it so the browser
+    # lets the real request through.
+    ctx, repo = _make()
+    client = TestClient(create_app(ctx))
+    r = client.options(
+        "/v1/chat/completions",
+        headers={
+            "Origin": "http://localhost:8081",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "authorization,content-type",
+        })
+    assert r.status_code in (200, 204)
+    assert r.headers.get("access-control-allow-origin") in ("*", "http://localhost:8081")
+
+
+def test_cors_actual_request_carries_allow_origin():
+    ctx, repo = _make()
+    repo.add_account("acc1", status="idle")
+    key = _seed_user_key(repo)
+    client = TestClient(create_app(ctx))
+    r = client.post("/v1/chat/completions",
+                    headers={"authorization": f"Bearer {key}",
+                             "Origin": "http://localhost:8081"},
+                    json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200
+    assert r.headers.get("access-control-allow-origin") in ("*", "http://localhost:8081")
+
+
 def test_anthropic_via_x_api_key_header():
     ctx, repo = _make()
     repo.add_account("acc1", status="idle")
