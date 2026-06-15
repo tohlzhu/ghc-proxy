@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, AccountRow, DeviceFlowStart } from "../api";
-import { Badge, ErrorLine, Modal, fmtTime } from "../components";
+import { Badge, ErrorLine, Modal, copyText, fmtTime } from "../components";
 import { buildReloginEmail } from "../email";
 
 export default function Accounts() {
@@ -47,12 +47,11 @@ export default function Accounts() {
   };
 
   const copyEmail = async (text: string) => {
-    try {
-      await navigator.clipboard?.writeText(text);
-      setCopyMsg("Email copied to clipboard.");
-    } catch {
-      setCopyMsg("Copy failed — select the text above and copy manually.");
-    }
+    setCopyMsg(
+      (await copyText(text))
+        ? "Email copied to clipboard."
+        : "Copy failed — select the text above and copy manually.",
+    );
   };
 
   const poll = async (login: string) => {
