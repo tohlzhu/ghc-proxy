@@ -158,6 +158,10 @@ ADMIN_TOKEN=my_admin_token \
 docker compose up -d --build
 # 管理面板：浏览 http://localhost:8081，用 my_admin_token 登录
 
+# 本地网关探活（需先准备代理 token）
+export GHCP_TOKEN="ghcp_xxx"
+../../scripts/ping-models.sh
+
 # 2) 添加一个或多个 GHC 账号（也可在管理面板 Accounts 页点 “Create Account”）。
 #    服务器对每个 oauth_token 发测试请求校验：有效→idle，空/无效→quarantined（待 Re-login）；
 #    重提同名账号时，空/无效提交不会覆盖既有可用凭证或 api_base。
