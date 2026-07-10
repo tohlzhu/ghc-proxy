@@ -40,6 +40,7 @@ class FakeTokens:
         self.bearer = bearer
         self.raise_expired = raise_expired
         self.raise_transient = raise_transient
+        self.invalidated = []
 
     async def bearer_for(self, account):
         if self.raise_expired:
@@ -51,7 +52,7 @@ class FakeTokens:
         return self.bearer
 
     def invalidate(self, account_id):
-        pass
+        self.invalidated.append(account_id)
 
 
 class FakeCtx:
@@ -97,6 +98,21 @@ async def test_network_error_does_not_quarantine():
     ok = await Refresher(ctx).validate_account(_account())
     assert ok is True
     assert repo.accounts["acc1"].status == "bound"
+
+
+async def test_short_lived_bearer_expiry_refreshes_without_quarantine():
+    repo = FakeRepo()
+    repo.add_account("acc1", status="bound")
+    sink = FakeSink()
+    tokens = FakeTokens()
+    ctx = FakeCtx(
+        repo, FakeHttp(status=401, body=b'{"error":"token_expired"}'),
+        sink, tokens=tokens)
+    ok = await Refresher(ctx).validate_account(_account())
+    assert ok is True
+    assert repo.accounts["acc1"].status == "bound"
+    assert tokens.invalidated == ["acc1"]
+    assert not sink.audits
 
 
 async def test_token_exchange_failure_quarantines():

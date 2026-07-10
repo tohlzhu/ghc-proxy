@@ -67,6 +67,16 @@ export default function Users() {
     await guard(() => api.revokeKey(keyId).then(() => undefined));
   };
 
+  const removeKey = async (keyId: string) => {
+    if (!confirm("Delete this key permanently?")) return;
+    await guard(() => api.deleteKey(keyId));
+  };
+
+  const removeUser = async (userId: string) => {
+    if (!confirm("Delete this user and all of their keys permanently?")) return;
+    await guard(() => api.deleteUser(userId));
+  };
+
   const toggleUser = async (userId: string, status: string) =>
     guard(() => api.setUserStatus(userId, status).then(() => undefined));
 
@@ -114,6 +124,9 @@ export default function Users() {
               <button className="secondary" onClick={() => setKeyForUser(u.id)}>
                 + New key
               </button>
+              <button className="danger" onClick={() => removeUser(u.id)}>
+                Delete
+              </button>
             </div>
           </div>
 
@@ -155,6 +168,9 @@ export default function Users() {
                         onClick={() => revoke(k.id)}
                       >
                         Revoke
+                      </button>
+                      <button className="danger" onClick={() => removeKey(k.id)}>
+                        Delete
                       </button>
                     </div>
                   </td>

@@ -42,6 +42,7 @@ async def test_happy_path_forwards_to_bound_account(repo):
     up = FakeUpstream()
     fwd = Forwarder(BindingService(repo), up, repo)
     repo.add_account("acc1", status="idle")
+    await repo.claim_idle_account("userA")
     up.set("acc1", 200, b'{"ok":true}')
 
     res = await fwd.handle("userA", path="/v1/chat/completions", method="POST",
@@ -55,6 +56,7 @@ async def test_login_expiry_quarantines_and_retries_on_new_account(repo):
     fwd = Forwarder(BindingService(repo), up, repo)
     repo.add_account("acc1", status="idle")
     repo.add_account("acc2", status="idle")
+    await repo.claim_idle_account("userA")
     up.set("acc1", 401, b"bad creds")   # first bound account is dead
     up.set("acc2", 200, b'{"ok":true}') # replacement works
 
@@ -70,6 +72,7 @@ async def test_login_expiry_with_no_spare_raises(repo):
     up = FakeUpstream()
     fwd = Forwarder(BindingService(repo), up, repo)
     repo.add_account("acc1", status="idle")
+    await repo.claim_idle_account("userA")
     up.set("acc1", 401, b"bad creds")
 
     with pytest.raises(NoAccountAvailable):
@@ -83,6 +86,7 @@ async def test_replacement_login_expiry_quarantines_and_releases_binding(repo):
     fwd = Forwarder(BindingService(repo), up, repo)
     repo.add_account("acc1", status="idle")
     repo.add_account("acc2", status="idle")
+    await repo.claim_idle_account("userA")
     up.set("acc1", 401, b"bad creds")
     up.set("acc2", 401, b"bad creds")
 
@@ -99,6 +103,7 @@ async def test_rate_limit_passes_through_without_quarantine(repo):
     up = FakeUpstream()
     fwd = Forwarder(BindingService(repo), up, repo)
     repo.add_account("acc1", status="idle")
+    await repo.claim_idle_account("userA")
     up.set("acc1", 429, b"slow down")
 
     res = await fwd.handle("userA", path="/v1/chat/completions", method="POST",

@@ -65,12 +65,16 @@ export interface ExampleOptions {
 // The exact set the console documents. Order is meaningful (rendered top-down).
 // `dialect` is the endpoint the upstream actually serves the model on (see above).
 export const EXAMPLE_MODELS: ExampleModel[] = [
+  { model: "gpt-5.6-luna", dialect: "responses", label: "GPT-5.6 Luna" },
+  { model: "gpt-5.6-sol", dialect: "responses", label: "GPT-5.6 Sol" },
+  { model: "gpt-5.6-terra", dialect: "responses", label: "GPT-5.6 Terra" },
   { model: "gpt-5.5", dialect: "responses", label: "GPT" },
   { model: "gpt-5.4", dialect: "responses", label: "GPT" },
   { model: "gpt-5.4-mini", dialect: "responses", label: "GPT" },
   { model: "gpt-5.4-nano", dialect: "responses", label: "GPT" },
   { model: "gpt-5.3-codex", dialect: "responses", label: "GPT (Codex)" },
   { model: "claude-opus-4.8", dialect: "anthropic", label: "Claude" },
+  { model: "claude-sonnet-5", dialect: "anthropic", label: "Claude Sonnet 5" },
   { model: "claude-sonnet-4.6", dialect: "anthropic", label: "Claude" },
   { model: "gemini-3.5-flash", dialect: "chat", label: "Gemini" },
   { model: "mai-code-1-flash-internal", dialect: "responses", label: "MAI" },

@@ -37,10 +37,9 @@ class BindingService:
         existing = await self._repo.get_binding(user_id)
         if existing is not None:
             return Binding(user_id, existing)
-        account_id = await self._repo.claim_idle_account(user_id)
-        if account_id is None:
-            raise NoAccountAvailable(user_id)
-        return Binding(user_id, account_id)
+        # Assignment is an operator action: user creation/enabling claims an
+        # account transactionally. Requests must never silently change it.
+        raise NoAccountAvailable(user_id)
 
     async def rebind_away_from(self, dead_account_id: str, user_id: str) -> Binding:
         """Quarantine the dead account, release the user, bind to a fresh one.

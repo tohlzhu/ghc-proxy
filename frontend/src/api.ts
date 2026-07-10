@@ -173,6 +173,7 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ status }),
     }),
+  deleteUser: (userId: string) => request<void>(`/users/${userId}`, { method: "DELETE" }),
   issueKey: (
     userId: string,
     body: { name?: string; scopes?: string[]; rate_limit?: number },
@@ -185,6 +186,7 @@ export const api = {
     request<IssuedKey>(`/keys/${keyId}/rotate`, { method: "POST" }),
   revokeKey: (keyId: string) =>
     request<unknown>(`/keys/${keyId}/revoke`, { method: "POST" }),
+  deleteKey: (keyId: string) => request<void>(`/keys/${keyId}`, { method: "DELETE" }),
 
   listAccounts: () => request<AccountRow[]>("/accounts"),
   createAccounts: (accounts: NewAccountInput[]) =>
@@ -197,6 +199,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ status }),
     }),
+  deleteAccount: (accountId: string) =>
+    request<void>(`/accounts/${accountId}`, { method: "DELETE" }),
   startLogin: (login: string) =>
     request<DeviceFlowStart>(`/accounts/${login}/login/start`, { method: "POST" }),
   pollLogin: (login: string) =>

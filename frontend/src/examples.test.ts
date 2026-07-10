@@ -12,12 +12,16 @@ const opts = { baseUrl: "http://proxy.example:8080", apiKey: "ghcp_PLACEHOLDER_K
 
 // The exact model set the console must document (todo.md task 3).
 const REQUIRED_MODELS = [
+  "gpt-5.6-luna",
+  "gpt-5.6-sol",
+  "gpt-5.6-terra",
   "gpt-5.5",
   "gpt-5.4",
   "gpt-5.4-mini",
   "gpt-5.4-nano",
   "gpt-5.3-codex",
   "claude-opus-4.8",
+  "claude-sonnet-5",
   "claude-sonnet-4.6",
   "gemini-3.5-flash",
   "mai-code-1-flash-internal",
@@ -28,6 +32,9 @@ const REQUIRED_MODELS = [
 // /v1/responses (they 4xx on /chat/completions), gemini only accepts
 // /chat/completions, and Claude uses the Anthropic /v1/messages dialect.
 const EXPECTED_PATH: Record<string, string> = {
+  "gpt-5.6-luna": "/v1/responses",
+  "gpt-5.6-sol": "/v1/responses",
+  "gpt-5.6-terra": "/v1/responses",
   "gpt-5.5": "/v1/responses",
   "gpt-5.4": "/v1/responses",
   "gpt-5.4-mini": "/v1/responses",
@@ -36,6 +43,7 @@ const EXPECTED_PATH: Record<string, string> = {
   "mai-code-1-flash-internal": "/v1/responses",
   "gemini-3.5-flash": "/v1/chat/completions",
   "claude-opus-4.8": "/v1/messages",
+  "claude-sonnet-5": "/v1/messages",
   "claude-sonnet-4.6": "/v1/messages",
 };
 

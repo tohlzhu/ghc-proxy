@@ -54,6 +54,12 @@ class RedisCache:
         except Exception:
             pass
 
+    async def drop_user_for_key(self, key_sha_hex: str) -> None:
+        try:
+            await self._r.delete(f"key:{key_sha_hex}")
+        except Exception:
+            pass
+
     # -- rate limiting ----------------------------------------------------
     async def incr_rate(self, user_id: str, window_minute: int) -> int:
         """Return the request count in the current minute window."""

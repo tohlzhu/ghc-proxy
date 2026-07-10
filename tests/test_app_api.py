@@ -25,6 +25,9 @@ class FakeCache:
     async def set_user_for_key(self, h, u, ttl=300):
         self.k[h] = u
 
+    async def drop_user_for_key(self, h):
+        self.k.pop(h, None)
+
 
 class FakeSink:
     def __init__(self):
@@ -128,6 +131,11 @@ def _make(repo=None):
 
 def _seed_user_key(repo, user_id="u1", key="ghcp_testkey"):
     repo.keys[hash_api_key(key)] = user_id
+    repo.create_user_sync(user_id, external_id=user_id)
+    if repo.accounts:
+        account_id = next(iter(repo.accounts))
+        repo.bindings[user_id] = account_id
+        repo.accounts[account_id].status = "bound"
     return key
 
 

@@ -265,6 +265,97 @@ class PgRepo:
                         "WHERE id=$1 AND status='bound'", row["account_id"])
 
     # -- users / keys -----------------------------------------------------
+    async def create_user_with_binding(
+        self, external_id: str, display_name: str | None, key_hash: bytes,
+    ) -> tuple[str, str] | None:
+        """Create an enabled user, default key, and idle-account binding atomically."""
+        async with self._pool.acquire() as con:
+            async with con.transaction():
+                account = await con.fetchrow(
+                    "SELECT id FROM accounts WHERE status='idle' "
+                    "ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1")
+                if not account:
+                    return None
+                user = await con.fetchrow(
+                    "INSERT INTO users (external_id, display_name, status) VALUES ($1,$2,'active') "
+                    "RETURNING id", external_id, display_name)
+                key = await con.fetchrow(
+                    "INSERT INTO api_keys (user_id, key_hash, name) VALUES ($1,$2,'default') "
+                    "RETURNING id", user["id"], key_hash)
+                await con.execute(
+                    "UPDATE accounts SET status='bound', updated_at=now() WHERE id=$1",
+                    account["id"])
+                await con.execute(
+                    "INSERT INTO bindings (user_id, account_id) VALUES ($1,$2)",
+                    user["id"], account["id"])
+                return str(user["id"]), str(key["id"])
+
+    async def enable_user_with_binding(self, user_id: str) -> bool | None:
+        """Enable a disabled user only when an idle account can be claimed."""
+        async with self._pool.acquire() as con:
+            async with con.transaction():
+                user = await con.fetchrow(
+                    "SELECT id, status FROM users WHERE id=$1 FOR UPDATE", user_id)
+                if not user:
+                    return None
+                if user["status"] == "active":
+                    return True
+                account = await con.fetchrow(
+                    "SELECT id FROM accounts WHERE status='idle' "
+                    "ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1")
+                if not account:
+                    return False
+                await con.execute(
+                    "UPDATE users SET status='active' WHERE id=$1", user["id"])
+                await con.execute(
+                    "UPDATE accounts SET status='bound', updated_at=now() WHERE id=$1",
+                    account["id"])
+                await con.execute(
+                    "INSERT INTO bindings (user_id, account_id) VALUES ($1,$2) "
+                    "ON CONFLICT (user_id) DO UPDATE SET account_id=EXCLUDED.account_id, "
+                    "status='active', bound_at=now(), last_active_at=now()",
+                    user["id"], account["id"])
+                return True
+
+    async def disable_user(self, user_id: str) -> list[bytes] | None:
+        """Disable a user, revoke every key, and release its account atomically."""
+        async with self._pool.acquire() as con:
+            async with con.transaction():
+                user = await con.fetchrow(
+                    "SELECT id FROM users WHERE id=$1 FOR UPDATE", user_id)
+                if not user:
+                    return None
+                hashes = await con.fetch(
+                    "UPDATE api_keys SET status='revoked' WHERE user_id=$1 "
+                    "RETURNING key_hash", user["id"])
+                binding = await con.fetchrow(
+                    "DELETE FROM bindings WHERE user_id=$1 RETURNING account_id", user["id"])
+                if binding:
+                    await con.execute(
+                        "UPDATE accounts SET status='idle', updated_at=now() "
+                        "WHERE id=$1 AND status='bound'", binding["account_id"])
+                await con.execute("UPDATE users SET status='disabled' WHERE id=$1", user["id"])
+                return [bytes(row["key_hash"]) for row in hashes]
+
+    async def delete_user(self, user_id: str) -> list[bytes] | None:
+        """Delete a user after releasing its account and return invalidated key hashes."""
+        async with self._pool.acquire() as con:
+            async with con.transaction():
+                hashes = await con.fetch(
+                    "SELECT key_hash FROM api_keys WHERE user_id=$1 FOR UPDATE", user_id)
+                if not hashes:
+                    exists = await con.fetchval("SELECT 1 FROM users WHERE id=$1", user_id)
+                    if not exists:
+                        return None
+                binding = await con.fetchrow(
+                    "DELETE FROM bindings WHERE user_id=$1 RETURNING account_id", user_id)
+                if binding:
+                    await con.execute(
+                        "UPDATE accounts SET status='idle', updated_at=now() "
+                        "WHERE id=$1 AND status='bound'", binding["account_id"])
+                await con.execute("DELETE FROM users WHERE id=$1", user_id)
+                return [bytes(row["key_hash"]) for row in hashes]
+
     async def create_user(self, external_id: str, display_name: str | None = None) -> str:
         row = await self._pool.fetchrow(
             "INSERT INTO users (external_id, display_name) VALUES ($1,$2) "
@@ -308,6 +399,32 @@ class PgRepo:
         row = await self._pool.fetchrow(
             "UPDATE api_keys SET status='revoked' WHERE id=$1 RETURNING id", key_id)
         return row is not None
+
+    async def delete_api_key(self, key_id: str) -> bytes | None:
+        row = await self._pool.fetchrow(
+            "DELETE FROM api_keys WHERE id=$1 RETURNING key_hash", key_id)
+        return bytes(row["key_hash"]) if row else None
+
+    async def delete_account(self, account_id: str) -> list[bytes] | None:
+        """Delete an account and safely disable/revoke any user bound to it."""
+        async with self._pool.acquire() as con:
+            async with con.transaction():
+                account = await con.fetchrow(
+                    "SELECT id FROM accounts WHERE id=$1 FOR UPDATE", account_id)
+                if not account:
+                    return None
+                binding = await con.fetchrow(
+                    "DELETE FROM bindings WHERE account_id=$1 RETURNING user_id", account_id)
+                hashes: list[bytes] = []
+                if binding:
+                    rows = await con.fetch(
+                        "UPDATE api_keys SET status='revoked' WHERE user_id=$1 "
+                        "RETURNING key_hash", binding["user_id"])
+                    hashes = [bytes(row["key_hash"]) for row in rows]
+                    await con.execute(
+                        "UPDATE users SET status='disabled' WHERE id=$1", binding["user_id"])
+                await con.execute("DELETE FROM accounts WHERE id=$1", account_id)
+                return hashes
 
     async def list_users_with_keys(self) -> list[dict]:
         rows = await self._pool.fetch(

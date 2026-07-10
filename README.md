@@ -2,7 +2,7 @@
 
 > 将 **GitHub Copilot（GHC）** 的模型 API 包装成统一端点，兼容 **Claude Code / Codex / OpenClaw**。
 > 前端用户拿一个代理分发的 Key 即可经代理访问 GHC 的全部模型，每个用户流量严格对应一个后端 GHC 账号，
-> 实现集中化的 token 计量、prompt 留存与用户行为分析。
+> 实现集中化的 token 计量与用户行为分析。
 
 本仓库包含完整的 Python 实现（`src/ghcproxy/`）、运维管理面板（`frontend/`，React SPA）、测试（`tests/`）
 与部署清单（`deploy/`）。已通过本地与 **Azure VNet 内**的全栈部署测试，用真实 `gho_` 凭证跑通 GPT 与 Claude 调用。
@@ -18,7 +18,7 @@
 
 - 前端用户拿**代理分发的 Key** 认证，经代理访问 GHC 全部模型；
 - 每个前端用户流量**只对应一个后端 GHC 账号（1:1）**，避免 GHC 风控将代理识别为「多人共用一个账号」而封号；
-- 集中实现 **token 流量统计、prompt 日志留存（审计 / 数据挖掘）、用户行为分析**；
+- 集中实现 **token 流量统计与用户行为分析**；prompt 明细只投递 Kafka，不存入数据库或面板；
 - 用 GHC 账号端点支撑 Claude Code / Codex / OpenClaw 等软件运行。
 
 > 合规性：GitHub 官方支持将 Copilot 作为 OpenClaw 等第三方工具的模型 Provider，本用法属此范畴。
@@ -69,7 +69,7 @@ token 解析与缓存由 `CopilotTokenService` 负责：换取所得 token B 在
 
 ### 关键能力
 
-- **1:1 粘性绑定**：`bindings` 表对 `user_id` 与 `account_id` 双 `UNIQUE`，从存储层杜绝一账号绑定多用户；空闲账号用 `FOR UPDATE SKIP LOCKED` 原子分配。
+- **1:1 显式绑定**：`bindings` 表对 `user_id` 与 `account_id` 双 `UNIQUE`，从存储层杜绝一账号绑定多用户；创建或启用用户时用 `FOR UPDATE SKIP LOCKED` 原子分配空闲账号，无可用账号即拒绝操作，模型请求绝不隐式改绑。
 - **两级 token 自适应**：编辑器客户端（`ghu_`）经 `copilot_internal/v2/token` 换取短效 token B 并按 `expires_at` 自动刷新；CLI 客户端（`gho_`）直连。refresher 定时刷新/校验，失效自动隔离待重登；换取端点 5xx/429/网络抖动视为暂态，不隔离。
 - **自动改路由容错**：账号登录失效（401/403）时隔离该账号，从空闲池重新绑定 healthy 账号并重试本次请求（至多一次，含流式请求）。
 - **协议兼容**：同时兼容 Anthropic Messages（Claude Code）与 OpenAI 风格（Codex/OpenClaw），含 SSE 流式透传。
@@ -91,9 +91,9 @@ token 解析与缓存由 `CopilotTokenService` 负责：换取所得 token B 在
 |---|---|---|
 | **Usage** | token 用量四维可视化：按时间趋势（折线）、按模型占比（饼图）、按后端账号分布（柱状）、按前端用户排行（表格）。读取 `usage_rollup`，**不读 prompt 明细**。图表 tooltip 统一用深色背景 + 浅色文字（`TOOLTIP_STYLE`），饼图/柱状/折线对比一致清晰。 | `GET /admin/usage/{timeseries,by-user,by-account,by-model}?from&to` |
 | **Bindings** | 查看「用户 ↔ 账号」1:1 粘性绑定（状态/绑定时间/最近活跃），支持手动解绑使账号回 idle。 | `GET /admin/bindings`、`POST /admin/bindings/{user_id}/release` |
-| **Users & Keys** | 列出用户与名下 Key（**仅元数据，不回显明文/哈希**）；创建用户并签发默认 Key；新增 / 轮换 / 吊销 Key；停用 / 启用用户。明文 Key **仅签发瞬间一次性返回**，copy-once 弹窗的 **Copy** 按钮点击后即时回显「Copied!」。 | `GET /admin/users`、`PATCH /admin/users/{id}`、`POST /admin/users/{id}/keys`、`POST /admin/keys/{id}/{rotate,revoke}` |
-| **Accounts** | **Create Account**：一次添加一个或多个后端 GHC 账号（输入 GH 用户名 + **可选**长效凭证）；提交后服务器对每个凭证发测试请求校验有效性——有效→`idle`、空/无效→`quarantined`（待 Re-login），结果即时回显（**绝不回显凭证**）。重提同名账号时，只有校验通过的新凭证会刷新已存凭证/plan/api_base；空/无效提交不会覆盖既有可用凭证或路由，`disabled` 账号保持停用状态。查看账号池（login/plan/api_base/status/last_error/last_seen/下次刷新）；变更状态（disable / 解除 quarantine 回 idle）；对失效账号点 **Re-login** 发起 Device Flow，弹窗生成一封**可一键复制的专业邮件**（含 `verification_uri`、`user_code`、有效期）供操作人员转发给用户完成浏览器授权，再「Poll」轮询直至账号回 idle。 | `GET /admin/accounts`、`POST /admin/accounts`（批量创建+校验）、`PATCH /admin/accounts/{id}/status`、`POST /admin/accounts/{login}/login/{start,poll}` |
-| **Examples** | 客户端接入参考页：列出 `gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`、`claude-opus-4.8/claude-sonnet-4.6`、`gemini-3.5-flash`、`mai-code-1-flash-internal` 各模型的 curl 示例，**端点按上游实测可服务路径选择**（GPT-5.x + `mai-code` 走 `/v1/responses`+`Bearer`，`gemini` 走 `/v1/chat/completions`+`Bearer`，Claude 走 `/v1/messages`+`x-api-key`；已对部署 proxy 实测 9/9 模型 200），以及 Codex(`config.toml`，以 `gpt-5.5` 为例) 与 Claude Code(环境变量，以 `claude-opus-4.8` 为例) 指向本代理端点的本地配置。默认 `Proxy base URL` 为 `http://127.0.0.1:8080`（本项目默认部署地址），可填入自有 base URL / key（仅留在浏览器）。每段示例边除 **Copy** 按钮外还有 **Browser Test** 按钮：curl 示例按原样请求，config 示例按固定模型发起该客户端会发送的代表性请求（`fetch`），将结果**自动格式化**（JSON 缩进）后弹窗展示。 | curl/config 文案由纯函数 `frontend/src/examples.ts` 生成并单测；Browser Test 经 proxy 的 CORS（`GHCPROXY_SERVER__CORS_ALLOW_ORIGINS`，默认 `*`）跨源调用既有 `/v1/*` 端点 |
+| **Users & Keys** | 列出用户与名下 Key（**仅元数据，不回显明文/哈希**）；创建、删除用户/Key，新增 / 轮换 / 吊销 Key；停用用户会立即吊销全部 Key、释放绑定账号并清除缓存，启用时必须原子分配一个空闲账号。明文 Key **仅签发瞬间一次性返回**。 | `GET/POST/DELETE /admin/users`、`PATCH /admin/users/{id}`、`POST /admin/users/{id}/keys`、`POST/DELETE /admin/keys/{id}` |
+| **Accounts** | **Create Account**：一次添加一个或多个后端 GHC 账号（输入 GH 用户名 + **可选**长效凭证）；提交后服务器对每个凭证发测试请求校验有效性——有效→`idle`、空/无效→`quarantined`（待 Re-login），结果即时回显（**绝不回显凭证**）。可删除账号；删除已绑定账号会安全停用对应用户并吊销其 Key。 | `GET/POST/DELETE /admin/accounts`、`PATCH /admin/accounts/{id}/status`、`POST /admin/accounts/{login}/login/{start,poll}` |
+| **Examples** | 客户端接入参考页：包含 `gpt-5.6-luna/gpt-5.6-sol/gpt-5.6-terra`、既有 GPT、`claude-sonnet-5`、既有 Claude、Gemini 与 MAI 模型的 curl 示例；GPT/MAI 走 `/v1/responses`+`Bearer`，Gemini 走 `/v1/chat/completions`+`Bearer`，Claude 走 `/v1/messages`+`x-api-key`。 | curl/config 文案由纯函数 `frontend/src/examples.ts` 生成并单测；Browser Test 经 proxy 的 CORS 跨源调用既有 `/v1/*` 端点 |
 
 > 所有 admin 端点继续走 `require_admin`（静态 admin token）鉴权。Key 一律只存哈希（`api_keys.key_hash`），
 > 面板任何场景都不回显明文或哈希，明文仅在签发瞬间返回一次；后端账号长效凭证同理——只接收、校验，校验通过才刷新加密入库，**绝不回显**。

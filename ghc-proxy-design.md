@@ -175,7 +175,7 @@ Copilot-Vision-Request: true             # 仅当消息含图片（OpenAI image_
 |---|---|---|
 | **Ingress Adapters** | 终结前端协议；将 Anthropic Messages 与 OpenAI 风格请求归一化为内部 canonical 请求；流式响应回译。提供 `/v1/messages`（Anthropic）与 `/v1/chat/completions`、`/v1/responses`、`/v1/models`（OpenAI 直通）。 | — |
 | **Auth & Key** | 校验前端 `proxy key`，解析出 `user_id`；Key 查找结果走 Redis 短缓存。 | PG/Redis |
-| **Router / Binding** | 维护「user ↔ account」1:1 粘性绑定；绑定缺失或账号不健康时分配空闲账号；并发上限（每账号至多 1 个活跃用户）。 | PG/Redis |
+| **Router / Binding** | 维护「user ↔ account」1:1 粘性绑定；创建/启用用户时由管理员分配空闲账号，账号不健康时才自动改绑；并发上限（每账号至多 1 个活跃用户）。 | PG/Redis |
 | **Credential Svc** | 解密账号长效 token；经 `CopilotTokenService` 解析 Bearer（`ghu_` 换取并缓存 token B / `gho_` 直连），附加完整客户端 header（含动态 `X-Initiator`、`Copilot-Vision-Request`）调用模型 API；处理上游 401/403/限流（401/403→改路由，暂态→透传）。 | PG/Redis |
 | **Refresher Worker** | 周期扫描到期账号，刷新将过期的 token B 并调用 `/models` 做存活性校验；登录失效隔离、暂态不隔离。 | PG/Redis |
 | **Admin API** | 账号导入、发起登录、轮询完成 Device Flow、查看账号、签发 Key。 | PG |
@@ -293,8 +293,8 @@ usage_rollup(user_id, account_id, day, model, prompt_tokens, completion_tokens,
 
 - **绑定唯一性**：`bindings` 表对 `user_id` 与 `account_id` 双 `UNIQUE`，从存储层面杜绝「一个账号绑定多个用户」。
 - **粘性**：同一 user 后续请求始终命中同一 account，行为特征稳定，降低风控触发概率。
-- **分配**：新 user 或原账号失效时，从 `status=idle` 池中**原子地**（`SELECT … FOR UPDATE SKIP LOCKED` + 唯一约束）挑选一个账号绑定。
-- **容量约束**：活跃用户数 ≤ 健康账号数。无空闲账号时返回 `503 + Retry-After`，并触发告警提示操作人员补充/恢复账号。
+- **分配**：创建或启用 user 时，从 `status=idle` 池中**原子地**（`SELECT … FOR UPDATE SKIP LOCKED` + 唯一约束）挑选一个账号绑定；模型请求仅使用既有绑定，绝不隐式分配。
+- **容量约束**：活跃用户数 ≤ 健康账号数。无空闲账号时创建/启用操作返回 `409`，提示操作人员补充/恢复账号；请求遇到无绑定用户则返回 `503 + Retry-After`。
 - **回收**：长期不活跃的 user 可释放绑定，把账号还回 idle 池（可配置 TTL）。
 
 ---
@@ -406,14 +406,16 @@ React + Vite + TypeScript（图表用 Recharts）静态产物由 nginx 托管，
 | **用量·按账号** | `GET /admin/usage/by-account?from&to` | join `accounts` 标注 login，账号流量分布。 |
 | **用量·按模型** | `GET /admin/usage/by-model?from&to` | 各模型 token 占比。 |
 | **用户与 Key 列表** | `GET /admin/users` | 用户及名下 Key **元数据**（name/scopes/status/rate_limit/created/last_used）；**绝不回显明文或哈希**。 |
-| **创建用户** | `POST /admin/users` | 建用户并签发默认 Key（明文仅此一次返回）。 |
-| **停用/启用用户** | `PATCH /admin/users/{user_id}` | `{status: active|disabled}`，非法值 400。 |
+| **创建用户** | `POST /admin/users` | 原子地建用户、签发默认 Key 并绑定空闲账号；无空闲账号返回 409，明文 Key 仅此一次返回。 |
+| **停用/启用用户** | `PATCH /admin/users/{user_id}` | 停用会吊销全部 Key、释放账号并清除 Key 缓存；启用必须原子绑定空闲账号，无账号返回 409。 |
 | **新增 Key** | `POST /admin/users/{user_id}/keys` | `{name,scopes?,rate_limit?}`，明文仅此一次返回。 |
 | **轮换 Key** | `POST /admin/keys/{key_id}/rotate` | 吊销旧 Key + 以同元数据签发新 Key，明文仅此一次返回。 |
 | **吊销 Key** | `POST /admin/keys/{key_id}/revoke` | 置 `status=revoked`。 |
+| **删除 User / Key** | `DELETE /admin/users/{user_id}`、`DELETE /admin/keys/{key_id}` | 删除前释放绑定或清除 Key 缓存；不回显 Key 哈希。 |
 | **账号池列表** | `GET /admin/accounts` | 扩展列：login/plan/api_base/status/last_error/last_seen_at/refresh_at/updated_at。 |
 | **创建账号（批量+校验）** | `POST /admin/accounts` | 请求体 `{accounts:[{login, oauth_token?, plan?, api_base?}]}`，一次添加一个或多个账号。**对每个凭证发测试请求校验**（`validate_credential`，复用 token service 解析 bearer + `GET /models` 探测，与 refresher 同源）：有效→`idle`，空/无效/上游拒绝→`quarantined`（待 Re-login），暂态(5xx/429/网络/换取暂态)→`quarantined`（结论不明、绝不乐观置 idle）。空批/空 login 返回 400。**响应只含 `{id,login,status,valid,last_error}`，绝不回显凭证**；只有校验通过的新凭证会经 `repo.create_account` 刷新加密入库并更新 plan/api_base。重提同名账号（upsert）时**不破坏既有可用状态**：空/无效凭证不覆盖既有凭证或路由元数据（空白/失败重提是 no-op 而非清空/改路由）；`bound`/`logging_in`/`disabled` 账号保持原状态（用户在用 / device flow 进行中 / 操作员停用）；空白重提到已有凭证的账号保留其当前状态；其余才套用校验判定。`status` 按**实际落库状态**回报；若本次提交了非空凭证，`valid` 反映该新凭证的校验结果，避免坏刷新被既有可用状态掩盖。 |
 | **变更账号状态** | `PATCH /admin/accounts/{account_id}/status` | 操作人员可置 `idle|disabled|quarantined`（如解除隔离回 idle、停用账号）；系统态 `logging_in/bound` 不可手动设置，非法值 400。 |
+| **删除账号** | `DELETE /admin/accounts/{account_id}` | 删除绑定中的账号会停用受影响用户、吊销其 Key 并清除缓存，避免活跃用户失去显式绑定。 |
 | **绑定列表** | `GET /admin/bindings` | join `bindings`+`users`+`accounts`：user/account/status/bound_at/last_active_at。 |
 | **手动解绑** | `POST /admin/bindings/{user_id}/release` | 复用 `release_binding`，bound 账号回 idle，发 `binding_released` 审计。 |
 | **Device Flow（既有）** | `POST /admin/accounts/{login}/login/{start,poll}` | 失效账号重登：`start` 返回 `user_code`/`verification_uri`，前端据此生成邮件文案；`poll` 轮询授权完成。`start` 在 `client_id` 未配置/上游报错时返回 **502 + 可读 detail**（非 501 仅表示未启用 device flow）。 |
@@ -434,11 +436,11 @@ Operator browser ──(X-Admin-Token, 同源)──▶ [console nginx] ──/a
 
 - **Usage**：四维可视化——日趋势折线、模型占比饼图、账号流量柱状、用户排行表格，附时间窗选择。所有图表 tooltip 统一用同一份 `TOOLTIP_STYLE`（深色背景 `#1a1d27` + 浅色文字 `#e4e7ee`，含 `itemStyle`/`labelStyle`）。Recharts 默认以「系列颜色」着色 tooltip 文字：柱状/折线有亮色命名系列故清晰，而饼图无命名系列会回退成近黑色文字、在深色底上几乎不可读——显式 pin 浅色文字即修复，并令三图对比一致。
 - **Bindings**：1:1 绑定表 + 手动解绑。
-- **Users & Keys**：用户卡片 + Key 元数据表；创建/新增/轮换/吊销；明文 Key 用 copy-once 弹窗仅展示一次。弹窗的 **Copy** 按钮复用通用 `CopyButton`（`components.tsx`）——点击写入剪贴板后即时把按钮文案切换为「Copied!」约 1.5s 再复位（剪贴板写入本身无声，避免用户感受不到已复制；卸载时清理定时器）。
-- **Accounts**：**Create Account（新增）** + 账号表 + 状态操作（解除隔离/停用/启用）+ **Re-login（Device Flow）弹窗**。
+- **Users & Keys**：用户卡片 + Key 元数据表；创建/新增/轮换/吊销/删除。创建或启用时必须已原子分配一个空闲账号；停用会吊销所有 Key 并释放账号。明文 Key 用 copy-once 弹窗仅展示一次。弹窗的 **Copy** 按钮复用通用 `CopyButton`（`components.tsx`）——点击写入剪贴板后即时把按钮文案切换为「Copied!」约 1.5s 再复位（剪贴板写入本身无声，避免用户感受不到已复制；卸载时清理定时器）。
+- **Accounts**：**Create Account（新增）** + 账号表 + 状态操作（解除隔离/停用/启用）+ 删除 + **Re-login（Device Flow）弹窗**；删除绑定账号将安全停用关联用户、吊销其 Key 并清除缓存。
   - **Create Account 弹窗**：可动态增删多行（每行 GH 用户名 + **可选**长效凭证，凭证输入框为 `type=password`），一次提交一个或多个账号到 `POST /admin/accounts`。服务器对每个凭证发测试请求校验，返回 `{login,status,valid,last_error}` 列表并即时回显结果（`idle`/`quarantined`）；提示操作人员对 `quarantined` 行去点 Re-login。前端构造的请求体仅含 `{login, oauth_token?}`，**凭证既不回显也不写日志**。
   - **Re-login 弹窗**：成功发起 Device Flow 后，由 `buildReloginEmail()`（`frontend/src/email.ts`，纯函数、含单测）渲染一封**专业、礼貌的邮件文案**——内含 `verification_uri`、`user_code` 与有效期（分钟），引导用户在浏览器完成授权；提供 **「Copy email」** 按钮一键复制整封邮件（Subject + 正文）供操作人员转发，并保留 verification_uri/user_code 速查与「Poll」轮询。邮件文案不含 device_code/session_id/account_id 等内部标识。
-- **Examples**：客户端接入参考页。curl/config 文案由纯函数 `buildExamples({baseUrl, apiKey})`（`frontend/src/examples.ts`，含 vitest）生成：(1) 每个文档模型一段 curl，**端点按上游实际可服务的路径选择**（已对部署的 proxy 实测，2026-06-15，9/9 模型 HTTP 200）——GPT-5.x 家族（`gpt-5.5/gpt-5.4/gpt-5.4-mini/gpt-5.4-nano/gpt-5.3-codex`）与 `mai-code-1-flash-internal` 走 `POST /v1/responses`（`authorization: Bearer`，请求体含 `input`；这些模型在 `/chat/completions` 上 4xx `unsupported_api_for_model`）；`gemini-3.5-flash` 走 `POST /v1/chat/completions`（`Bearer` + `messages`；它在 `/responses` 上 4xx）；`claude-opus-4.8/claude-sonnet-4.6` 走 Anthropic 方言 `POST /v1/messages`（`x-api-key` + `messages` + `max_tokens`）；(2) **Codex** 本地配置（`~/.codex/config.toml` 自定义 OpenAI 兼容 provider，`base_url=<proxy>/v1`、`wire_api="responses"`、`env_key` 指向放 key 的环境变量，以 `gpt-5.5` 为例，走 `/v1/responses`）；(3) **Claude Code** 本地配置（环境变量 `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`/`ANTHROPIC_MODEL`，以 `claude-opus-4.8` 为例，走 `/v1/messages`）。**默认 base URL 为 `http://127.0.0.1:8080`（`DEFAULT_BASE_URL`，本项目默认部署地址）**，key 留空则用占位符 `ghcp_YOUR_KEY`，**值只留在浏览器、不外发**。每段示例右上角除复用 `CopyButton` 的复制按钮外，新增 **Browser Test** 按钮：curl 示例依据同源请求描述符（`Snippet.request`，与 curl 单一真相同源）从浏览器 `fetch` 发起同一请求；config（toml/env）示例使用该客户端固定模型会发送的代表性请求（Codex→`gpt-5.5` `/v1/responses`，Claude Code→`claude-opus-4.8` `/v1/messages`）。响应经 `prettyPrintBody`/`formatBrowserTestResult`（纯函数、含单测）**自动格式化**（JSON 缩进 + HTTP 状态摘要）后弹窗展示；请求失败（CORS/网络/混合内容）则给出 `formatBrowserTestError` 的可读排错指引。示例文本一律不含真实 token。
+- **Examples**：客户端接入参考页。curl/config 文案由纯函数 `buildExamples({baseUrl, apiKey})`（`frontend/src/examples.ts`，含 vitest）生成，覆盖 GPT-5.6 Luna/Sol/Terra（`gpt-5.6-luna` / `gpt-5.6-sol` / `gpt-5.6-terra`）及 Claude Sonnet 5（`claude-sonnet-5`）。GPT 与 MAI 使用 `POST /v1/responses`（`authorization: Bearer` + `input`），Gemini 使用 `POST /v1/chat/completions`（`Bearer` + `messages`），Claude 使用 `POST /v1/messages`（`x-api-key` + `messages` + `max_tokens`）。默认 base URL 为 `http://127.0.0.1:8080`，Key 留空则使用占位符且只留在浏览器。
 
 ### 11.4 非目标（与既有项目范围一致）
 

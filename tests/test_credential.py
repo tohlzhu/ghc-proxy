@@ -39,8 +39,26 @@ def test_401_is_login_expired():
     assert is_login_expired(401, b'{"message":"Bad credentials"}') is True
 
 
+def test_unqualified_401_is_not_durable_login_expiry():
+    assert is_login_expired(401, b'{"error":"unauthorized"}') is False
+
+
+def test_short_lived_token_expiry_does_not_expire_account_login():
+    assert is_login_expired(401, b'{"error":"token_expired"}') is False
+
+
 def test_403_with_login_required_is_login_expired():
     assert is_login_expired(403, b'{"error":"login_required"}') is True
+
+
+def test_403_rate_limit_is_not_login_expired():
+    assert is_login_expired(
+        403, b'{"message":"API rate limit exceeded"}') is False
+
+
+def test_ambiguous_missing_or_invalid_error_is_not_login_expired():
+    assert is_login_expired(
+        401, b'{"message":"missing or invalid request field"}') is False
 
 
 def test_200_is_not_login_expired():

@@ -19,12 +19,14 @@ import uuid
 
 from ghcproxy.common.config import UpstreamConfig
 
-# Login-expiry signals seen in GHC upstream error bodies.
+# Durable-login expiry signals seen in GHC upstream error bodies. Keep these
+# specific: model-bearer expiry and malformed-request errors can also be 401/403
+# but do not mean the account's OAuth credential is dead.
 _LOGIN_EXPIRED_MARKERS = (
     b"login_required",
-    b"token_expired",
     b"bad credentials",
-    b"missing or invalid",
+    b"bad creds",
+    b"login expired",
 )
 
 
@@ -63,12 +65,12 @@ def build_upstream_headers(
 def is_login_expired(status: int, body: bytes) -> bool:
     """True iff the upstream response means the account login is dead.
 
-    Only 401/403 count. Rate limiting (429) and server errors (5xx) are
-    transient and must NOT quarantine the account.
+    Only a 401/403 carrying a durable-login marker counts. In particular, an
+    unqualified 401 or ``token_expired`` can describe an expired short-lived
+    model bearer; the upstream client invalidates that bearer so it can be
+    refreshed, and the account must not be quarantined.
     """
     if status not in (401, 403):
         return False
-    if status == 401:
-        return True
     low = body.lower()
     return any(marker in low for marker in _LOGIN_EXPIRED_MARKERS)
