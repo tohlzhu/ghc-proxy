@@ -16,7 +16,9 @@ account's durable token:
   2. on miss, calls the exchange endpoint;
   3. 200 → cache token B, refreshing ``skew_s`` seconds before ``expires_at``;
   4. 404 → remember direct-mode for ``direct_ttl_s`` and return the durable token;
-  5. 401/403 → raise ``CopilotAuthExpired`` (durable login is dead → quarantine);
+  5. 401, or 403 with an explicit login-expiry response → raise
+     ``CopilotAuthExpired`` (durable login is dead → quarantine);
+     other 403 responses are transient (for example API rate limiting);
   6. network error / 5xx / 429 → raise ``CopilotTokenUnavailable`` (transient;
      the caller must NOT quarantine — a flaky GitHub API is not a dead login).
 
@@ -31,6 +33,7 @@ import time
 from dataclasses import dataclass
 
 from ghcproxy.common.config import UpstreamConfig
+from ghcproxy.credential.client import is_login_expired
 
 
 class CopilotAuthExpired(Exception):
@@ -50,6 +53,7 @@ class _Entry:
     bearer: str
     refresh_after: float   # wall-clock seconds; re-resolve once clock passes this
     direct: bool           # True => bearer IS the durable token (no exchange)
+    durable_token: str     # credential from which this bearer was resolved
 
 
 class CopilotTokenService:
@@ -89,15 +93,19 @@ class CopilotTokenService:
 
     async def bearer_for(self, account) -> str:
         entry = self._cache.get(account.id)
-        if entry is not None and self._clock() < entry.refresh_after:
+        if self._is_fresh(entry, account):
             return entry.bearer
         # Serialize concurrent refreshes for the same account.
         lock = self._locks.setdefault(account.id, asyncio.Lock())
         try:
             async with lock:
                 entry = self._cache.get(account.id)
-                if entry is not None and self._clock() < entry.refresh_after:
+                if self._is_fresh(entry, account):
                     return entry.bearer
+                # An account keeps its id across Re-login. Never serve a bearer
+                # derived from the credential that Re-login replaced.
+                if entry is not None and entry.durable_token != account.oauth_token:
+                    self._cache.pop(account.id, None)
                 return await self._refresh(account)
         finally:
             # Bound ``_locks``: once the lock is free, nobody is waiting on it,
@@ -108,6 +116,13 @@ class CopilotTokenService:
                     and not getattr(lock, "_waiters", None)
                     and account.id not in self._cache):
                 self._locks.pop(account.id, None)
+
+    def _is_fresh(self, entry: _Entry | None, account) -> bool:
+        return (
+            entry is not None
+            and entry.durable_token == account.oauth_token
+            and self._clock() < entry.refresh_after
+        )
 
     async def _refresh(self, account) -> str:
         url = self._cfg.github_api_base.rstrip("/") + self._cfg.token_exchange_path
@@ -142,7 +157,8 @@ class CopilotTokenService:
                     f"exchange returned malformed token payload for account {account.id}")
             token_b = body["token"]
             self._cache[account.id] = _Entry(
-                token_b, self._token_b_refresh_after(body), direct=False)
+                token_b, self._token_b_refresh_after(body), direct=False,
+                durable_token=account.oauth_token)
             return token_b
         if status == 404:
             if str(account.oauth_token).startswith("ghu_"):
@@ -151,9 +167,12 @@ class CopilotTokenService:
             # CLI-minted durable token: no exchange, use it directly. Cache the
             # decision so we don't re-probe the 404 on every request.
             self._cache[account.id] = _Entry(
-                account.oauth_token, self._clock() + self._direct_ttl_s, direct=True)
+                account.oauth_token, self._clock() + self._direct_ttl_s, direct=True,
+                durable_token=account.oauth_token)
             return account.oauth_token
-        if status in (401, 403):
+        response_body = getattr(resp, "content", b"") or b""
+        if status == 401 or (
+                status == 403 and is_login_expired(status, response_body)):
             self.invalidate(account.id)
             raise CopilotAuthExpired(
                 f"exchange returned {status} for account {account.id}")

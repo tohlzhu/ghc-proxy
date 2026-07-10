@@ -51,6 +51,13 @@ export default function Accounts() {
   const setStatus = (id: string, status: string) =>
     guard(() => api.setAccountStatus(id, status).then(() => undefined));
 
+  const removeAccount = async (id: string) => {
+    if (!confirm("Delete this account? Its bound user will be disabled and their keys revoked.")) {
+      return;
+    }
+    await guard(() => api.deleteAccount(id));
+  };
+
   const startLogin = async (login: string) => {
     setError(null);
     setPollMsg(null);
@@ -173,6 +180,9 @@ export default function Accounts() {
                     )}
                     <button className="secondary" onClick={() => startLogin(a.login)}>
                       Re-login
+                    </button>
+                    <button className="danger" onClick={() => removeAccount(a.id)}>
+                      Delete
                     </button>
                   </div>
                 </td>

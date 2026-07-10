@@ -231,6 +231,50 @@ class FakeRepo:
             return True
         return False
 
+    async def create_user_with_binding(self, external_id, display_name, key_hash):
+        if not any(a.status == "idle" for a in self.accounts.values()):
+            return None
+        user_id = await self.create_user(external_id, display_name)
+        key_id = await self.add_api_key(user_id, key_hash, name="default")
+        account_id = await self.claim_idle_account(user_id)
+        assert account_id is not None
+        return user_id, key_id
+
+    async def enable_user_with_binding(self, user_id):
+        if user_id not in self.users:
+            return None
+        if self.users[user_id]["status"] == "active":
+            return True
+        account_id = await self.claim_idle_account(user_id)
+        if account_id is None:
+            return False
+        self.users[user_id]["status"] = "active"
+        return True
+
+    async def disable_user(self, user_id):
+        user = self.users.get(user_id)
+        if not user:
+            return None
+        hashes = []
+        for key in self.api_keys.values():
+            if key["user_id"] == user_id:
+                key["status"] = "revoked"
+                hashes.append(key["key_hash"])
+        await self.release_binding(user_id)
+        user["status"] = "disabled"
+        return hashes
+
+    async def delete_user(self, user_id):
+        if user_id not in self.users:
+            return None
+        hashes = [key["key_hash"] for key in self.api_keys.values()
+                  if key["user_id"] == user_id]
+        await self.release_binding(user_id)
+        self.api_keys = {kid: key for kid, key in self.api_keys.items()
+                         if key["user_id"] != user_id}
+        del self.users[user_id]
+        return hashes
+
     async def get_api_key_meta(self, key_id):
         k = self.api_keys.get(key_id)
         if not k:
@@ -244,6 +288,10 @@ class FakeRepo:
             self.api_keys[key_id]["status"] = "revoked"
             return True
         return False
+
+    async def delete_api_key(self, key_id):
+        key = self.api_keys.pop(key_id, None)
+        return key["key_hash"] if key else None
 
     async def create_account(self, login, oauth_token, *, plan="enterprise",
                              api_base="https://api.enterprise.githubcopilot.com",
@@ -279,6 +327,22 @@ class FakeRepo:
             acc.status = status
             return True
         return False
+
+    async def delete_account(self, account_id):
+        account = self.accounts.get(account_id)
+        if not account:
+            return None
+        hashes = []
+        for user_id, bound_account_id in list(self.bindings.items()):
+            if bound_account_id == account_id:
+                self.bindings.pop(user_id)
+                self.users[user_id]["status"] = "disabled"
+                for key in self.api_keys.values():
+                    if key["user_id"] == user_id:
+                        key["status"] = "revoked"
+                        hashes.append(key["key_hash"])
+        del self.accounts[account_id]
+        return hashes
 
     async def list_accounts(self):
         return [

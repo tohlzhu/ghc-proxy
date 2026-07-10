@@ -10,8 +10,9 @@ GHC has two auth shapes decided by which OAuth client minted the credential:
 
 The service supports BOTH: it tries the exchange, falls back to direct-bearer on
 404, caches the result, and refreshes token B before it expires. A 401/403 on the
-exchange means the durable login is dead and must propagate as ``CopilotAuthExpired``
-(so the forwarder quarantines + rebinds).
+A 401, or a 403 explicitly identifying login expiry, means the durable login is
+dead and must propagate as ``CopilotAuthExpired`` (so the forwarder quarantines
+and rebinds). Other 403 responses are transient and must not quarantine.
 """
 import pytest
 
@@ -139,9 +140,17 @@ async def test_401_on_exchange_raises_auth_expired():
 
 
 async def test_403_on_exchange_raises_auth_expired():
-    svc, _ = _svc([FakeResp(403, content=b'{"error":"forbidden"}')])
+    svc, _ = _svc([FakeResp(403, content=b'{"error":"login_required"}')])
     with pytest.raises(CopilotAuthExpired):
         await svc.bearer_for(Acct(oauth_token="ghu_DEAD"))
+
+
+async def test_403_rate_limit_on_exchange_is_transient():
+    svc, _ = _svc([
+        FakeResp(403, content=b'{"message":"API rate limit exceeded"}')
+    ])
+    with pytest.raises(CopilotTokenUnavailable):
+        await svc.bearer_for(Acct())
 
 
 async def test_500_on_exchange_is_transient_not_auth_expired():
@@ -237,4 +246,24 @@ async def test_invalidate_forces_reexchange():
     assert await svc.bearer_for(Acct()) == "tokB1"
     svc.invalidate("acc1")
     assert await svc.bearer_for(Acct()) == "tokB2"
+    assert len(svc._http.calls) == 2
+
+
+async def test_credential_rotation_forces_reexchange_for_same_account_id():
+    svc, _ = _svc([
+        FakeResp(200, {"token": "tokB-old", "expires_at": 9999999999}),
+        FakeResp(200, {"token": "tokB-new", "expires_at": 9999999999}),
+    ])
+    assert await svc.bearer_for(Acct(oauth_token="ghu_OLD")) == "tokB-old"
+    assert await svc.bearer_for(Acct(oauth_token="ghu_NEW")) == "tokB-new"
+    assert len(svc._http.calls) == 2
+
+
+async def test_direct_mode_cache_does_not_survive_credential_rotation():
+    svc, _ = _svc([
+        FakeResp(404),
+        FakeResp(200, {"token": "tokB-new", "expires_at": 9999999999}),
+    ])
+    assert await svc.bearer_for(Acct(oauth_token="gho_OLD")) == "gho_OLD"
+    assert await svc.bearer_for(Acct(oauth_token="ghu_NEW")) == "tokB-new"
     assert len(svc._http.calls) == 2

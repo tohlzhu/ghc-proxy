@@ -36,6 +36,9 @@ class FakeCache:
     async def set_user_for_key(self, h, u, ttl=300):
         self.k[h] = u
 
+    async def drop_user_for_key(self, h):
+        self.k.pop(h, None)
+
 
 class FakeSink:
     def __init__(self):
@@ -125,6 +128,9 @@ def test_mutation_endpoints_require_admin():
     assert client.post("/admin/users/u1/keys", json={"name": "ci"}).status_code == 403
     assert client.post("/admin/keys/k1/rotate").status_code == 403
     assert client.post("/admin/keys/k1/revoke").status_code == 403
+    assert client.delete("/admin/users/u1").status_code == 403
+    assert client.delete("/admin/keys/k1").status_code == 403
+    assert client.delete("/admin/accounts/acc1").status_code == 403
     assert client.patch("/admin/accounts/acc1/status",
                         json={"status": "idle"}).status_code == 403
     assert client.post("/admin/bindings/u1/release").status_code == 403
@@ -249,8 +255,9 @@ def test_list_users_returns_key_metadata_only():
     assert "hash" not in key
 
 
-def test_create_user_returns_plaintext_once():
+def test_create_user_returns_plaintext_once_with_idle_account():
     client, repo, _ = _client()
+    repo.add_account("acc1", status="idle")
     r = client.post("/admin/users", headers=H,
                     json={"external_id": "carol", "display_name": "Carol"})
     assert r.status_code == 200
@@ -309,12 +316,49 @@ def test_revoke_key():
 def test_disable_and_enable_user():
     client, repo, _ = _client()
     repo.create_user_sync("u1", external_id="alice")
+    repo.add_account("acc1", status="idle")
+    repo.add_key_sync("u1", "k1", key_hash=b"key-hash")
     r = client.patch("/admin/users/u1", headers=H, json={"status": "disabled"})
     assert r.status_code == 200
     assert client.get("/admin/users", headers=H).json()[0]["status"] == "disabled"
+    assert repo.api_keys["k1"]["status"] == "revoked"
     r = client.patch("/admin/users/u1", headers=H, json={"status": "active"})
     assert r.status_code == 200
     assert client.get("/admin/users", headers=H).json()[0]["status"] == "active"
+
+
+def test_create_or_enable_user_requires_idle_account():
+    client, repo, _ = _client()
+    r = client.post("/admin/users", headers=H, json={"external_id": "carol"})
+    assert r.status_code == 409
+    repo.create_user_sync("u1", external_id="alice", status="disabled")
+    r = client.patch("/admin/users/u1", headers=H, json={"status": "active"})
+    assert r.status_code == 409
+
+
+def test_delete_user_key_and_account_invalidate_lifecycle_state():
+    client, repo, ctx = _client()
+    repo.create_user_sync("u1", external_id="alice")
+    repo.add_account("acc1", status="bound")
+    repo.bindings["u1"] = "acc1"
+    repo.add_key_sync("u1", "k1", key_hash=b"cached-key")
+    ctx.cache.k["6361636865642d6b6579"] = "u1"
+
+    r = client.delete("/admin/keys/k1", headers=H)
+    assert r.status_code == 204
+    assert not ctx.cache.k
+
+    repo.add_key_sync("u1", "k2", key_hash=b"cached-key-2")
+    ctx.cache.k["6361636865642d6b65792d32"] = "u1"
+    r = client.delete("/admin/accounts/acc1", headers=H)
+    assert r.status_code == 204
+    assert repo.users["u1"]["status"] == "disabled"
+    assert repo.api_keys["k2"]["status"] == "revoked"
+    assert not ctx.cache.k
+
+    r = client.delete("/admin/users/u1", headers=H)
+    assert r.status_code == 204
+    assert "u1" not in repo.users
 
 
 def test_disable_user_rejects_invalid_status():

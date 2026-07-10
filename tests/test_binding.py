@@ -21,16 +21,17 @@ def svc(repo):
     return BindingService(repo)
 
 
-async def test_first_request_binds_user_to_idle_account(svc, repo):
+async def test_request_without_operator_binding_is_rejected(svc, repo):
     repo.add_account("acc1", status="idle")
-    binding = await svc.get_or_bind("userA")
-    assert binding.account_id == "acc1"
-    assert repo.accounts["acc1"].status == "bound"
+    with pytest.raises(NoAccountAvailable):
+        await svc.get_or_bind("userA")
+    assert repo.accounts["acc1"].status == "idle"
 
 
 async def test_binding_is_sticky_same_account_returned(svc, repo):
     repo.add_account("acc1", status="idle")
     repo.add_account("acc2", status="idle")
+    await repo.claim_idle_account("userA")
     first = await svc.get_or_bind("userA")
     second = await svc.get_or_bind("userA")
     assert first.account_id == second.account_id
@@ -39,6 +40,8 @@ async def test_binding_is_sticky_same_account_returned(svc, repo):
 async def test_two_users_get_different_accounts(svc, repo):
     repo.add_account("acc1", status="idle")
     repo.add_account("acc2", status="idle")
+    await repo.claim_idle_account("userA")
+    await repo.claim_idle_account("userB")
     a = await svc.get_or_bind("userA")
     b = await svc.get_or_bind("userB")
     assert a.account_id != b.account_id
@@ -46,7 +49,7 @@ async def test_two_users_get_different_accounts(svc, repo):
 
 async def test_no_idle_account_raises(svc, repo):
     repo.add_account("acc1", status="idle")
-    await svc.get_or_bind("userA")  # consumes the only account
+    await repo.claim_idle_account("userA")  # operator action consumes the account
     with pytest.raises(NoAccountAvailable):
         await svc.get_or_bind("userB")
 
@@ -60,6 +63,7 @@ async def test_quarantined_account_not_assigned(svc, repo):
 async def test_rebind_after_quarantine_moves_user_to_new_account(svc, repo):
     repo.add_account("acc1", status="idle")
     repo.add_account("acc2", status="idle")
+    await repo.claim_idle_account("userA")
     first = await svc.get_or_bind("userA")
     # the account backing userA dies
     new = await svc.rebind_away_from(first.account_id, "userA")
@@ -70,6 +74,7 @@ async def test_rebind_after_quarantine_moves_user_to_new_account(svc, repo):
 
 async def test_rebind_with_no_spare_raises_and_keeps_user_unbound(svc, repo):
     repo.add_account("acc1", status="idle")
+    await repo.claim_idle_account("userA")
     first = await svc.get_or_bind("userA")
     with pytest.raises(NoAccountAvailable):
         await svc.rebind_away_from(first.account_id, "userA")

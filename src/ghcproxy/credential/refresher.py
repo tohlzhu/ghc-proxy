@@ -92,6 +92,15 @@ class Refresher:
             await self._ctx.sink.audit({"event": "quarantine", "account": account.id,
                                         "reason": "login_expired"})
             return False
+        if resp.status_code == 401:
+            # A short-lived model bearer can expire independently of the
+            # durable OAuth login. Drop it and retry on the next tick rather
+            # than quarantining the account or marking this probe healthy.
+            tokens = getattr(self._ctx, "tokens", None)
+            if tokens is not None:
+                tokens.invalidate(account.id)
+            log.warning("liveness bearer rejected for %s; will refresh", account.login)
+            return True
         nxt = dt.datetime.now(dt.timezone.utc) + dt.timedelta(
             seconds=self._ctx.cfg.refresh.revalidate_interval_s)
         await self._ctx.repo.mark_seen(account.id, nxt)

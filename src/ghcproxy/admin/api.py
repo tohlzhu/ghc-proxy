@@ -153,9 +153,14 @@ def build_admin_router(ctx) -> APIRouter:
     async def create_user(req: CreateUserReq,
                           x_admin_token: str | None = Header(default=None)):
         require_admin(x_admin_token)
-        user_id = await ctx.repo.create_user(req.external_id, req.display_name)
         key = generate_api_key()
-        key_id = await ctx.repo.add_api_key(user_id, hash_api_key(key), name="default")
+        created = await ctx.repo.create_user_with_binding(
+            req.external_id, req.display_name, hash_api_key(key))
+        if created is None:
+            raise HTTPException(
+                status_code=409,
+                detail="no idle backend account available; add an account before creating a user")
+        user_id, key_id = created
         # plaintext key returned exactly once
         return {"user_id": user_id, "api_key_id": key_id, "api_key": key}
 
@@ -209,10 +214,30 @@ def build_admin_router(ctx) -> APIRouter:
         require_admin(x_admin_token)
         if req.status not in _USER_STATUSES:
             raise HTTPException(status_code=400, detail="invalid user status")
-        ok = await ctx.repo.set_user_status(user_id, req.status)
-        if not ok:
-            raise HTTPException(status_code=404, detail="user not found")
+        if req.status == "disabled":
+            hashes = await ctx.repo.disable_user(user_id)
+            if hashes is None:
+                raise HTTPException(status_code=404, detail="user not found")
+            for key_hash in hashes:
+                await ctx.cache.drop_user_for_key(key_hash.hex())
+        else:
+            enabled = await ctx.repo.enable_user_with_binding(user_id)
+            if enabled is None:
+                raise HTTPException(status_code=404, detail="user not found")
+            if not enabled:
+                raise HTTPException(
+                    status_code=409,
+                    detail="no idle backend account available; add an account before enabling this user")
         return {"user_id": user_id, "status": req.status}
+
+    @router.delete("/users/{user_id}", status_code=204)
+    async def delete_user(user_id: str, x_admin_token: str | None = Header(default=None)):
+        require_admin(x_admin_token)
+        hashes = await ctx.repo.delete_user(user_id)
+        if hashes is None:
+            raise HTTPException(status_code=404, detail="user not found")
+        for key_hash in hashes:
+            await ctx.cache.drop_user_for_key(key_hash.hex())
 
     @router.post("/users/{user_id}/keys")
     async def issue_key(user_id: str, req: CreateKeyReq,
@@ -251,6 +276,14 @@ def build_admin_router(ctx) -> APIRouter:
             raise HTTPException(status_code=404, detail="key not found")
         return {"api_key_id": key_id, "status": "revoked"}
 
+    @router.delete("/keys/{key_id}", status_code=204)
+    async def delete_key(key_id: str, x_admin_token: str | None = Header(default=None)):
+        require_admin(x_admin_token)
+        key_hash = await ctx.repo.delete_api_key(key_id)
+        if key_hash is None:
+            raise HTTPException(status_code=404, detail="key not found")
+        await ctx.cache.drop_user_for_key(key_hash.hex())
+
     # ---- account status & bindings -------------------------------------
     @router.patch("/accounts/{account_id}/status")
     async def set_account_status(account_id: str, req: AccountStatusReq,
@@ -262,6 +295,16 @@ def build_admin_router(ctx) -> APIRouter:
         if not ok:
             raise HTTPException(status_code=404, detail="account not found")
         return {"account_id": account_id, "status": req.status}
+
+    @router.delete("/accounts/{account_id}", status_code=204)
+    async def delete_account(account_id: str,
+                             x_admin_token: str | None = Header(default=None)):
+        require_admin(x_admin_token)
+        hashes = await ctx.repo.delete_account(account_id)
+        if hashes is None:
+            raise HTTPException(status_code=404, detail="account not found")
+        for key_hash in hashes:
+            await ctx.cache.drop_user_for_key(key_hash.hex())
 
     @router.get("/bindings")
     async def list_bindings(x_admin_token: str | None = Header(default=None)):
