@@ -13,7 +13,7 @@
 
 - 前端用户拿一个**代理分发的 Key** 认证，经代理访问 GHC 的全部模型；
 - 每个前端用户的流量**只对应一个后端 GHC 账号**（1:1），避免 GHC 官方将代理识别为「多人共用一个账号」而触发封号；
-- 集中实现 **token 流量统计、prompt 日志留存（审计 / 数据挖掘）、用户行为分析**；
+- 集中实现 **token 流量统计与用户行为分析**；prompt 明细仅投递 Kafka，不写入数据库；
 - 用 GHC 账号的模型端点支撑 Claude Code / Codex / OpenClaw 等软件运行。
 
 ### 1.2 合规性说明
@@ -27,7 +27,7 @@ GitHub 官方文档明确支持将 Copilot 作为 OpenClaw 等第三方工具的
 | 高可用 | 无单点；代理层无状态、可水平扩展；凭证刷新有主备/抢锁机制。 |
 | 水平扩展 | 部署于 K8s，代理层按 QPS / 并发用 HPA 扩缩容。 |
 | 凭证长期保活 | 把 GHC 登录凭证存数据库，定时主动刷新，免去 N 个容器隔离 N 个账号。 |
-| 可观测 | 统一 token 计量、prompt 留存、用户分析，基于 Kafka。 |
+| 可观测 | 统一 token 计量、Kafka prompt 事件与用户分析；prompt 明细不落数据库。 |
 | 协议兼容 | 同时兼容 OpenAI 风格（Codex/OpenClaw）与 Anthropic Messages（Claude Code）。 |
 
 ---
@@ -95,7 +95,7 @@ refresher 的每个 tick 先经 `CopilotTokenService` 解析账号的模型 API 
 据解析与探测结果：
 
 - `/models` **200** → 账号健康，推后 `refresh_at`；
-- 换取返回 **401 / 403** 或 `/models` 报 `login_required` → 长效登录失效，隔离账号（`quarantined`），等待操作人员重新 Device Flow 授权；
+- 换取返回 **401**，或带明确登录失效标记的 **403**，或 `/models` 报 `login_required` → 长效登录失效，隔离账号（`quarantined`），等待操作人员重新 Device Flow 授权；
 - 换取端点 **5xx / 429 / 网络抖动**（`CopilotTokenUnavailable`）或 `/models` 网络错误 → 视为暂态，**不隔离**，下个 tick 重试。
 
 每账号校验由 Redis 锁（`lock:account:{id}`）保证多副本下单写者。token B 缓存为各 proxy 副本进程内状态（按长效凭证可独立重算，无需共享存储）。
@@ -176,7 +176,7 @@ Copilot-Vision-Request: true             # 仅当消息含图片（OpenAI image_
 | **Ingress Adapters** | 终结前端协议；将 Anthropic Messages 与 OpenAI 风格请求归一化为内部 canonical 请求；流式响应回译。提供 `/v1/messages`（Anthropic）与 `/v1/chat/completions`、`/v1/responses`、`/v1/models`（OpenAI 直通）。 | — |
 | **Auth & Key** | 校验前端 `proxy key`，解析出 `user_id`；Key 查找结果走 Redis 短缓存。 | PG/Redis |
 | **Router / Binding** | 维护「user ↔ account」1:1 粘性绑定；创建/启用用户时由管理员分配空闲账号，账号不健康时才自动改绑；并发上限（每账号至多 1 个活跃用户）。 | PG/Redis |
-| **Credential Svc** | 解密账号长效 token；经 `CopilotTokenService` 解析 Bearer（`ghu_` 换取并缓存 token B / `gho_` 直连），附加完整客户端 header（含动态 `X-Initiator`、`Copilot-Vision-Request`）调用模型 API；处理上游 401/403/限流（401/403→改路由，暂态→透传）。 | PG/Redis |
+| **Credential Svc** | 解密账号长效 token；经 `CopilotTokenService` 解析 Bearer（`ghu_` 换取并缓存 token B / `gho_` 直连），附加完整客户端 header（含动态 `X-Initiator`、`Copilot-Vision-Request`）调用模型 API；仅明确的长效登录失效信号触发改路由，短效 bearer 失效与暂态错误会刷新或透传。 | PG/Redis |
 | **Refresher Worker** | 周期扫描到期账号，刷新将过期的 token B 并调用 `/models` 做存活性校验；登录失效隔离、暂态不隔离。 | PG/Redis |
 | **Admin API** | 账号导入、发起登录、轮询完成 Device Flow、查看账号、签发 Key。 | PG |
 | **Observability** | 把 prompt、用量、审计事件投递 Kafka；指标暴露 Prometheus。 | Kafka |
@@ -192,7 +192,7 @@ Client                Proxy(Ingress→Auth→Router→Cred)         Redis/PG    
   │  POST /v1/messages (Bearer proxy_key)  │                    │            │
   ├───────────────────────────────────────▶                    │            │
   │                       校验 key → user_id│  key 短缓存/PG      │            │
-  │                       查/建 binding     ├──PG 原子分配──────▶│            │
+  │                       查询既有 binding  ├──PG───────────────▶│            │
   │                          ◀── account_id ┤◀───────────────────┤            │
   │            解密长效 token → 解析 Bearer  │  (ghu_:换取/缓存 token B; gho_:直连) │
   │             协议直通 / SSE 透传          │                    │            │
@@ -303,7 +303,7 @@ usage_rollup(user_id, account_id, day, model, prompt_tokens, completion_tokens,
 
 - **Topics**：`ghcproxy.prompts`（请求 prompt；buffered 请求会附带响应体，流式响应不缓存完整输出）、`ghcproxy.usage`（每请求 token 计量，含 user/account/model）、`ghcproxy.audit`（账号隔离、登录事件）。
 - **消费侧**：流式落数仓（用户行为分析）、告警规则（隔离账号数、503 率、刷新失败率）。
-- **隐私**：prompt 留存需符合企业合规；建议对 topic 做加密与访问控制，必要时对敏感字段脱敏。
+- **隐私**：prompt 只流转 Kafka，不留存数据库；建议对 topic 做加密、访问控制、脱敏与留存期治理。
 - **指标（Prometheus）**：QPS、上游时延、token 命中率、刷新成功率、隔离账号数、空闲账号数、绑定饱和度。
 
 ---
@@ -377,7 +377,7 @@ deploy/
 └── k8s/                        # namespace / config+secret / proxy(Deploy+Svc+HPA) / refresher / console
 ```
 
-> 该实现已通过 180 项后端单元/接口测试（含 token service 两级换取、请求头动态派生、upstream 接线、面板 admin 端点、凭证按需校验 `validate_credential`、Create Account 批量导入+校验、CORS）+ 29 项前端 vitest，并在本地与 **Azure（rg-dev2，VNet 内）docker-compose 全栈**中经 `CopilotTokenService` 解析后用真实凭证跑通 GPT 与 Claude 调用（OpenAI `/chat/completions` 与 Anthropic `/v1/messages` 均验证，prompt cache 命中实测）。
+> 该实现已通过 201 项后端单元/接口测试（含 token service 两级换取、请求头动态派生、upstream 接线、面板 admin 端点、凭证按需校验 `validate_credential`、Create Account 批量导入+校验、CORS）+ 29 项前端 vitest，并在本地与 **Azure（rg-dev2，VNet 内）docker-compose 全栈**中经 `CopilotTokenService` 解析后用真实凭证跑通 GPT 与 Claude 调用（OpenAI `/chat/completions` 与 Anthropic `/v1/messages` 均验证，prompt cache 命中实测）。
 > `examples/` 保留早期 TypeScript 说明性骨架，仅供对照，非运行产物。
 
 ---
