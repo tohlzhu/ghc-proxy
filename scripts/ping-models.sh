@@ -33,8 +33,12 @@ fi
 # 模型清单: "模型名|接口类型"
 # 接口类型: responses | chat | messages
 MODELS=(
+  "gpt-5.6-luna|responses"
+  "gpt-5.6-sol|responses"
+  "gpt-5.6-terra|responses"
   "gpt-5.5|responses"
   "gpt-5.4|responses"
+  "claude-sonnet-5|messages"
   "claude-sonnet-4.6|messages"
   "claude-opus-4.8|messages"
   "gemini-3.5-flash|chat"

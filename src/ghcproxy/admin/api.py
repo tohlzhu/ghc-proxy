@@ -44,6 +44,7 @@ class CreateAccountsReq(BaseModel):
 class CreateUserReq(BaseModel):
     external_id: str
     display_name: str | None = None
+    account_id: str | None = None
 
 
 class CreateKeyReq(BaseModel):
@@ -54,6 +55,7 @@ class CreateKeyReq(BaseModel):
 
 class UserStatusReq(BaseModel):
     status: str
+    account_id: str | None = None
 
 
 class AccountStatusReq(BaseModel):
@@ -155,11 +157,16 @@ def build_admin_router(ctx) -> APIRouter:
         require_admin(x_admin_token)
         key = generate_api_key()
         created = await ctx.repo.create_user_with_binding(
-            req.external_id, req.display_name, hash_api_key(key))
+            req.external_id, req.display_name, hash_api_key(key), req.account_id)
         if created is None:
+            detail = (
+                "selected backend account is no longer idle; choose another account"
+                if req.account_id else
+                "no idle backend account available; add an account before creating a user"
+            )
             raise HTTPException(
                 status_code=409,
-                detail="no idle backend account available; add an account before creating a user")
+                detail=detail)
         user_id, key_id = created
         # plaintext key returned exactly once
         return {"user_id": user_id, "api_key_id": key_id, "api_key": key}
@@ -221,13 +228,18 @@ def build_admin_router(ctx) -> APIRouter:
             for key_hash in hashes:
                 await ctx.cache.drop_user_for_key(key_hash.hex())
         else:
-            enabled = await ctx.repo.enable_user_with_binding(user_id)
+            enabled = await ctx.repo.enable_user_with_binding(user_id, req.account_id)
             if enabled is None:
                 raise HTTPException(status_code=404, detail="user not found")
             if not enabled:
+                detail = (
+                    "selected backend account is no longer idle; choose another account"
+                    if req.account_id else
+                    "no idle backend account available; add an account before enabling this user"
+                )
                 raise HTTPException(
                     status_code=409,
-                    detail="no idle backend account available; add an account before enabling this user")
+                    detail=detail)
         return {"user_id": user_id, "status": req.status}
 
     @router.delete("/users/{user_id}", status_code=204)

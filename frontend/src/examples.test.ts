@@ -51,6 +51,19 @@ describe("EXAMPLE_MODELS", () => {
   it("lists exactly the models required by the spec", () => {
     expect(EXAMPLE_MODELS.map((m) => m.model)).toEqual(REQUIRED_MODELS);
   });
+
+  it("uses the exact names and dialects for the newly supported models", () => {
+    const modelDetails = Object.fromEntries(
+      EXAMPLE_MODELS.map(({ model, label, dialect }) => [model, { label, dialect }]),
+    );
+
+    expect(modelDetails).toMatchObject({
+      "gpt-5.6-luna": { label: "GPT-5.6 Luna", dialect: "responses" },
+      "gpt-5.6-terra": { label: "GPT-5.6 Terra", dialect: "responses" },
+      "gpt-5.6-sol": { label: "GPT-5.6 Sol", dialect: "responses" },
+      "claude-sonnet-5": { label: "Claude Sonnet 5", dialect: "anthropic" },
+    });
+  });
 });
 
 describe("buildExamples", () => {

@@ -63,10 +63,12 @@ class FakeRepo:
     async def get_binding(self, user_id: str) -> str | None:
         return self.bindings.get(user_id)
 
-    async def claim_idle_account(self, user_id: str) -> str | None:
-        """Atomically pick an idle account, mark it bound, write the binding."""
+    async def claim_idle_account(
+        self, user_id: str, account_id: str | None = None,
+    ) -> str | None:
+        """Atomically claim the selected idle account, or pick the first idle one."""
         for acc in self.accounts.values():
-            if acc.status == "idle":
+            if acc.status == "idle" and (account_id is None or acc.id == account_id):
                 acc.status = "bound"
                 self.bindings[user_id] = acc.id
                 return acc.id
@@ -231,22 +233,27 @@ class FakeRepo:
             return True
         return False
 
-    async def create_user_with_binding(self, external_id, display_name, key_hash):
-        if not any(a.status == "idle" for a in self.accounts.values()):
+    async def create_user_with_binding(
+        self, external_id, display_name, key_hash, account_id=None,
+    ):
+        if not any(
+            a.status == "idle" and (account_id is None or a.id == account_id)
+            for a in self.accounts.values()
+        ):
             return None
         user_id = await self.create_user(external_id, display_name)
         key_id = await self.add_api_key(user_id, key_hash, name="default")
-        account_id = await self.claim_idle_account(user_id)
-        assert account_id is not None
+        claimed_account_id = await self.claim_idle_account(user_id, account_id)
+        assert claimed_account_id is not None
         return user_id, key_id
 
-    async def enable_user_with_binding(self, user_id):
+    async def enable_user_with_binding(self, user_id, account_id=None):
         if user_id not in self.users:
             return None
         if self.users[user_id]["status"] == "active":
-            return True
-        account_id = await self.claim_idle_account(user_id)
-        if account_id is None:
+            return account_id is None or self.bindings.get(user_id) == account_id
+        claimed_account_id = await self.claim_idle_account(user_id, account_id)
+        if claimed_account_id is None:
             return False
         self.users[user_id]["status"] = "active"
         return True

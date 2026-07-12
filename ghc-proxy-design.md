@@ -406,8 +406,8 @@ React + Vite + TypeScript（图表用 Recharts）静态产物由 nginx 托管，
 | **用量·按账号** | `GET /admin/usage/by-account?from&to` | join `accounts` 标注 login，账号流量分布。 |
 | **用量·按模型** | `GET /admin/usage/by-model?from&to` | 各模型 token 占比。 |
 | **用户与 Key 列表** | `GET /admin/users` | 用户及名下 Key **元数据**（name/scopes/status/rate_limit/created/last_used）；**绝不回显明文或哈希**。 |
-| **创建用户** | `POST /admin/users` | 原子地建用户、签发默认 Key 并绑定空闲账号；无空闲账号返回 409，明文 Key 仅此一次返回。 |
-| **停用/启用用户** | `PATCH /admin/users/{user_id}` | 停用会吊销全部 Key、释放账号并清除 Key 缓存；启用必须原子绑定空闲账号，无账号返回 409。 |
+| **创建用户** | `POST /admin/users` | 控制台先列出 idle 账号让操作员明确选择，请求携带 `account_id`；后端原子地建用户、签发默认 Key 并绑定所选账号。账号已被占用返回 409，明文 Key 仅此一次返回。 |
+| **停用/启用用户** | `PATCH /admin/users/{user_id}` | 停用会吊销全部 Key、释放账号并清除 Key 缓存；启用时控制台同样要求选择 idle 账号，并通过 `account_id` 原子绑定，账号已被占用返回 409。 |
 | **新增 Key** | `POST /admin/users/{user_id}/keys` | `{name,scopes?,rate_limit?}`，明文仅此一次返回。 |
 | **轮换 Key** | `POST /admin/keys/{key_id}/rotate` | 吊销旧 Key + 以同元数据签发新 Key，明文仅此一次返回。 |
 | **吊销 Key** | `POST /admin/keys/{key_id}/revoke` | 置 `status=revoked`。 |
@@ -440,7 +440,7 @@ Operator browser ──(X-Admin-Token, 同源)──▶ [console nginx] ──/a
 - **Accounts**：**Create Account（新增）** + 账号表 + 状态操作（解除隔离/停用/启用）+ 删除 + **Re-login（Device Flow）弹窗**；删除绑定账号将安全停用关联用户、吊销其 Key 并清除缓存。
   - **Create Account 弹窗**：可动态增删多行（每行 GH 用户名 + **可选**长效凭证，凭证输入框为 `type=password`），一次提交一个或多个账号到 `POST /admin/accounts`。服务器对每个凭证发测试请求校验，返回 `{login,status,valid,last_error}` 列表并即时回显结果（`idle`/`quarantined`）；提示操作人员对 `quarantined` 行去点 Re-login。前端构造的请求体仅含 `{login, oauth_token?}`，**凭证既不回显也不写日志**。
   - **Re-login 弹窗**：成功发起 Device Flow 后，由 `buildReloginEmail()`（`frontend/src/email.ts`，纯函数、含单测）渲染一封**专业、礼貌的邮件文案**——内含 `verification_uri`、`user_code` 与有效期（分钟），引导用户在浏览器完成授权；提供 **「Copy email」** 按钮一键复制整封邮件（Subject + 正文）供操作人员转发，并保留 verification_uri/user_code 速查与「Poll」轮询。邮件文案不含 device_code/session_id/account_id 等内部标识。
-- **Examples**：客户端接入参考页。curl/config 文案由纯函数 `buildExamples({baseUrl, apiKey})`（`frontend/src/examples.ts`，含 vitest）生成，覆盖 GPT-5.6 Luna/Sol/Terra（`gpt-5.6-luna` / `gpt-5.6-sol` / `gpt-5.6-terra`）及 Claude Sonnet 5（`claude-sonnet-5`）。GPT 与 MAI 使用 `POST /v1/responses`（`authorization: Bearer` + `input`），Gemini 使用 `POST /v1/chat/completions`（`Bearer` + `messages`），Claude 使用 `POST /v1/messages`（`x-api-key` + `messages` + `max_tokens`）。默认 base URL 为 `http://127.0.0.1:8080`，Key 留空则使用占位符且只留在浏览器。
+- **Examples**：客户端接入参考页。curl/config 文案由纯函数 `buildExamples({baseUrl, apiKey})`（`frontend/src/examples.ts`，含 vitest）生成，覆盖 GPT-5.6 Luna/Sol/Terra（`gpt-5.6-luna` / `gpt-5.6-sol` / `gpt-5.6-terra`）及 Claude Sonnet 5（`claude-sonnet-5`）。GPT 与 MAI 使用 `POST /v1/responses`（`authorization: Bearer` + `input`），Gemini 使用 `POST /v1/chat/completions`（`Bearer` + `messages`），Claude 使用 `POST /v1/messages`（`x-api-key` + `messages` + `max_tokens`）。默认 base URL 为 `http://127.0.0.1:8080`，Key 留空则使用占位符且只留在浏览器。仓库的 `scripts/ping-models.sh` 以相同路由探测这四个新增模型。
 
 ### 11.4 非目标（与既有项目范围一致）
 

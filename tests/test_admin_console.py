@@ -268,6 +268,35 @@ def test_create_user_returns_plaintext_once_with_idle_account():
     assert body["api_key"] not in listing
 
 
+def test_create_user_binds_selected_idle_account():
+    client, repo, _ = _client()
+    repo.add_account("acc1", login="first", status="idle")
+    repo.add_account("acc2", login="selected", status="idle")
+    r = client.post(
+        "/admin/users",
+        headers=H,
+        json={"external_id": "carol", "account_id": "acc2"},
+    )
+    assert r.status_code == 200
+    assert repo.bindings[r.json()["user_id"]] == "acc2"
+    assert repo.accounts["acc1"].status == "idle"
+    assert repo.accounts["acc2"].status == "bound"
+
+
+def test_create_user_rejects_selected_non_idle_account_without_side_effects():
+    client, repo, _ = _client()
+    repo.add_account("acc1", status="bound")
+    r = client.post(
+        "/admin/users",
+        headers=H,
+        json={"external_id": "carol", "account_id": "acc1"},
+    )
+    assert r.status_code == 409
+    assert "no longer idle" in r.json()["detail"]
+    assert not repo.users
+    assert not repo.api_keys
+
+
 def test_issue_additional_key_for_user():
     client, repo, _ = _client()
     repo.create_user_sync("u1", external_id="alice")
@@ -325,6 +354,38 @@ def test_disable_and_enable_user():
     r = client.patch("/admin/users/u1", headers=H, json={"status": "active"})
     assert r.status_code == 200
     assert client.get("/admin/users", headers=H).json()[0]["status"] == "active"
+
+
+def test_enable_user_binds_selected_idle_account():
+    client, repo, _ = _client()
+    repo.create_user_sync("u1", external_id="alice", status="disabled")
+    repo.add_account("acc1", login="first", status="idle")
+    repo.add_account("acc2", login="selected", status="idle")
+    r = client.patch(
+        "/admin/users/u1",
+        headers=H,
+        json={"status": "active", "account_id": "acc2"},
+    )
+    assert r.status_code == 200
+    assert repo.bindings["u1"] == "acc2"
+    assert repo.accounts["acc1"].status == "idle"
+    assert repo.accounts["acc2"].status == "bound"
+
+
+def test_repeated_enable_rejects_a_different_selected_account():
+    client, repo, _ = _client()
+    repo.create_user_sync("u1", external_id="alice", status="active")
+    repo.add_account("acc1", login="bound", status="bound")
+    repo.add_account("acc2", login="stale-selection", status="idle")
+    repo.bindings["u1"] = "acc1"
+    r = client.patch(
+        "/admin/users/u1",
+        headers=H,
+        json={"status": "active", "account_id": "acc2"},
+    )
+    assert r.status_code == 409
+    assert repo.bindings["u1"] == "acc1"
+    assert repo.accounts["acc2"].status == "idle"
 
 
 def test_create_or_enable_user_requires_idle_account():
