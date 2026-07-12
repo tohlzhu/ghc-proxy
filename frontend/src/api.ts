@@ -163,15 +163,15 @@ export const api = {
   usageByModel: (w: UsageWindow) => request<ByModelRow[]>(`/usage/by-model${qs(w)}`),
 
   listUsers: () => request<UserRow[]>("/users"),
-  createUser: (external_id: string, display_name?: string) =>
+  createUser: (external_id: string, display_name: string | undefined, account_id: string) =>
     request<IssuedKey>("/users", {
       method: "POST",
-      body: JSON.stringify({ external_id, display_name }),
+      body: JSON.stringify({ external_id, display_name, account_id }),
     }),
-  setUserStatus: (userId: string, status: string) =>
+  setUserStatus: (userId: string, status: string, account_id?: string) =>
     request<unknown>(`/users/${userId}`, {
       method: "PATCH",
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, account_id }),
     }),
   deleteUser: (userId: string) => request<void>(`/users/${userId}`, { method: "DELETE" }),
   issueKey: (

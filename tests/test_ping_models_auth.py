@@ -1,9 +1,24 @@
 """Regression tests for scripts/ping-models.sh."""
 
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
+
+
+def test_ping_models_includes_new_models_with_their_example_dialects():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "ping-models.sh"
+    model_dialects = dict(
+        re.findall(r'^\s+"([^"|]+)\|([^"]+)"$', script.read_text(), re.MULTILINE)
+    )
+
+    assert {
+        "gpt-5.6-luna": "responses",
+        "gpt-5.6-terra": "responses",
+        "gpt-5.6-sol": "responses",
+        "claude-sonnet-5": "messages",
+    }.items() <= model_dialects.items()
 
 
 def test_ping_models_routes_gpt_54_through_responses():

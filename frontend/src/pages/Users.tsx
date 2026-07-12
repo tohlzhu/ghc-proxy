@@ -1,11 +1,18 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, UserRow } from "../api";
-import { Badge, ErrorLine, KeyDialog, fmtTime } from "../components";
+import { AccountRow, api, UserRow } from "../api";
+import { Badge, ErrorLine, KeyDialog, Modal, fmtTime } from "../components";
+
+type BindingAction =
+  | { kind: "create" }
+  | { kind: "enable"; userId: string; userLabel: string };
 
 export default function Users() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [issuedKey, setIssuedKey] = useState<string | null>(null);
+  const [bindingAction, setBindingAction] = useState<BindingAction | null>(null);
+  const [idleAccounts, setIdleAccounts] = useState<AccountRow[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState("");
 
   // create-user form
   const [newExternalId, setNewExternalId] = useState("");
@@ -37,13 +44,45 @@ export default function Users() {
     }
   };
 
+  const selectBinding = async (action: BindingAction) => {
+    setError(null);
+    try {
+      const idle = (await api.listAccounts()).filter((account) => account.status === "idle");
+      if (idle.length === 0) {
+        setError("No idle backend account is available. Add or re-enable an account first.");
+        return;
+      }
+      setIdleAccounts(idle);
+      setSelectedAccountId(idle[0].id);
+      setBindingAction(action);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "failed to load idle accounts");
+    }
+  };
+
   const createUser = async (e: FormEvent) => {
     e.preventDefault();
+    await selectBinding({ kind: "create" });
+  };
+
+  const confirmBinding = async () => {
+    if (!bindingAction || !selectedAccountId) return;
     await guard(async () => {
-      const res = await api.createUser(newExternalId.trim(), newDisplayName.trim() || undefined);
-      setIssuedKey(res.api_key);
-      setNewExternalId("");
-      setNewDisplayName("");
+      if (bindingAction.kind === "create") {
+        const res = await api.createUser(
+          newExternalId.trim(),
+          newDisplayName.trim() || undefined,
+          selectedAccountId,
+        );
+        setIssuedKey(res.api_key);
+        setNewExternalId("");
+        setNewDisplayName("");
+      } else {
+        await api.setUserStatus(bindingAction.userId, "active", selectedAccountId);
+      }
+      setBindingAction(null);
+      setIdleAccounts([]);
+      setSelectedAccountId("");
     });
   };
 
@@ -77,8 +116,8 @@ export default function Users() {
     await guard(() => api.deleteUser(userId));
   };
 
-  const toggleUser = async (userId: string, status: string) =>
-    guard(() => api.setUserStatus(userId, status).then(() => undefined));
+  const disableUser = async (userId: string) =>
+    guard(() => api.setUserStatus(userId, "disabled").then(() => undefined));
 
   return (
     <div>
@@ -115,11 +154,21 @@ export default function Users() {
             </div>
             <div className="row">
               {u.status === "active" ? (
-                <button className="warn" onClick={() => toggleUser(u.id, "disabled")}>
+                <button className="warn" onClick={() => disableUser(u.id)}>
                   Disable
                 </button>
               ) : (
-                <button onClick={() => toggleUser(u.id, "active")}>Enable</button>
+                <button
+                  onClick={() =>
+                    selectBinding({
+                      kind: "enable",
+                      userId: u.id,
+                      userLabel: u.display_name || u.external_id || u.id,
+                    })
+                  }
+                >
+                  Enable
+                </button>
               )}
               <button className="secondary" onClick={() => setKeyForUser(u.id)}>
                 + New key
@@ -209,6 +258,40 @@ export default function Users() {
             </div>
           </div>
         </div>
+      )}
+
+      {bindingAction && (
+        <Modal onClose={() => setBindingAction(null)}>
+          <h3>Select backend account</h3>
+          <p className="muted">
+            {bindingAction.kind === "create"
+              ? `Choose the account to bind to ${newDisplayName.trim() || newExternalId.trim()}.`
+              : `Choose the account to bind to ${bindingAction.userLabel}.`}
+          </p>
+          <div className="field">
+            <label>Idle account</label>
+            <select
+              value={selectedAccountId}
+              autoFocus
+              onChange={(e) => setSelectedAccountId(e.target.value)}
+              style={{ width: "100%" }}
+            >
+              {idleAccounts.map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.login} ({account.plan || "unknown plan"})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="row">
+            <button onClick={confirmBinding} disabled={!selectedAccountId}>
+              Bind account
+            </button>
+            <button className="secondary" onClick={() => setBindingAction(null)}>
+              Cancel
+            </button>
+          </div>
+        </Modal>
       )}
 
       {issuedKey && <KeyDialog apiKey={issuedKey} onClose={() => setIssuedKey(null)} />}

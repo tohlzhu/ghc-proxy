@@ -227,25 +227,36 @@ class PgRepo:
             user_id)
         return str(row["account_id"]) if row else None
 
-    async def claim_idle_account(self, user_id: str) -> str | None:
-        """Atomically claim one idle account and bind the user to it."""
+    @staticmethod
+    async def _lock_idle_account(con, account_id: str | None = None):
+        if account_id is not None:
+            return await con.fetchrow(
+                "SELECT id FROM accounts WHERE id=$1 AND status='idle' "
+                "FOR UPDATE SKIP LOCKED",
+                account_id)
+        return await con.fetchrow(
+            "SELECT id FROM accounts WHERE status='idle' "
+            "ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1")
+
+    async def claim_idle_account(
+        self, user_id: str, account_id: str | None = None,
+    ) -> str | None:
+        """Atomically claim the selected idle account, or the oldest idle account."""
         async with self._pool.acquire() as con:
             async with con.transaction():
-                row = await con.fetchrow(
-                    "SELECT id FROM accounts WHERE status='idle' "
-                    "ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1")
+                row = await self._lock_idle_account(con, account_id)
                 if not row:
                     return None
-                account_id = row["id"]
+                claimed_account_id = row["id"]
                 await con.execute(
                     "UPDATE accounts SET status='bound', updated_at=now() WHERE id=$1",
-                    account_id)
+                    claimed_account_id)
                 await con.execute(
                     "INSERT INTO bindings (user_id, account_id) VALUES ($1,$2) "
                     "ON CONFLICT (user_id) DO UPDATE SET account_id=EXCLUDED.account_id, "
                     "  status='active', bound_at=now(), last_active_at=now()",
-                    user_id, account_id)
-                return str(account_id)
+                    user_id, claimed_account_id)
+                return str(claimed_account_id)
 
     async def release_binding(self, user_id: str) -> None:
         """Release a user's binding and return its account to the idle pool.
@@ -267,13 +278,12 @@ class PgRepo:
     # -- users / keys -----------------------------------------------------
     async def create_user_with_binding(
         self, external_id: str, display_name: str | None, key_hash: bytes,
+        account_id: str | None = None,
     ) -> tuple[str, str] | None:
-        """Create an enabled user, default key, and idle-account binding atomically."""
+        """Create a user and key while atomically claiming the selected account."""
         async with self._pool.acquire() as con:
             async with con.transaction():
-                account = await con.fetchrow(
-                    "SELECT id FROM accounts WHERE status='idle' "
-                    "ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1")
+                account = await self._lock_idle_account(con, account_id)
                 if not account:
                     return None
                 user = await con.fetchrow(
@@ -290,8 +300,10 @@ class PgRepo:
                     user["id"], account["id"])
                 return str(user["id"]), str(key["id"])
 
-    async def enable_user_with_binding(self, user_id: str) -> bool | None:
-        """Enable a disabled user only when an idle account can be claimed."""
+    async def enable_user_with_binding(
+        self, user_id: str, account_id: str | None = None,
+    ) -> bool | None:
+        """Enable a disabled user only when the selected account can be claimed."""
         async with self._pool.acquire() as con:
             async with con.transaction():
                 user = await con.fetchrow(
@@ -299,10 +311,17 @@ class PgRepo:
                 if not user:
                     return None
                 if user["status"] == "active":
-                    return True
-                account = await con.fetchrow(
-                    "SELECT id FROM accounts WHERE status='idle' "
-                    "ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1")
+                    if account_id is None:
+                        return True
+                    bound_account_id = await con.fetchval(
+                        "SELECT account_id FROM bindings "
+                        "WHERE user_id=$1 AND status='active'",
+                        user["id"])
+                    return (
+                        bound_account_id is not None
+                        and str(bound_account_id) == str(account_id)
+                    )
+                account = await self._lock_idle_account(con, account_id)
                 if not account:
                     return False
                 await con.execute(

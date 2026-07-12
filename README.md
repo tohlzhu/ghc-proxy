@@ -10,8 +10,9 @@ tenant IDs, credentials, tokens, or customer data.
 
 ## Highlights
 
-- **Explicit 1:1 assignment:** creating or enabling a user atomically assigns
-  an idle backend account. Requests never create an implicit binding.
+- **Explicit 1:1 assignment:** creating or enabling a user requires the
+  operator to select an idle backend account, which is then claimed atomically.
+  Requests never create an implicit binding.
 - **Safe lifecycle operations:** disabling a user revokes all keys, releases
   its account, and invalidates cached authorization. Deleting a bound account
   safely disables the affected user and revokes its keys.
@@ -48,8 +49,8 @@ The operator console is available at `http://localhost:8081`. Sign in with
 the `ADMIN_TOKEN` value.
 
 1. Add a valid backend account in **Backend GHC Accounts**.
-2. Create a front-end user in **Front-end Users & Keys**. Creation requires an
-   idle account and returns the proxy key exactly once.
+2. Create a front-end user in **Front-end Users & Keys**, then select the idle
+   backend account to bind. Creation returns the proxy key exactly once.
 3. Configure a supported client with the proxy URL and the issued proxy key.
 
 ### API examples
@@ -69,21 +70,31 @@ Create a user and issue its default key:
 curl -X POST http://localhost:8080/admin/users \
   -H 'x-admin-token: my_admin_token' \
   -H 'content-type: application/json' \
-  -d '{"external_id":"alice"}'
+  -d '{"external_id":"alice","account_id":"<idle-account-uuid>"}'
 ```
 
-Call the proxy:
+Call a GPT-5.6 model through the Responses API:
 
 ```bash
-curl http://localhost:8080/v1/chat/completions \
+curl http://localhost:8080/v1/responses \
   -H 'authorization: Bearer ghcp_<key>' \
   -H 'content-type: application/json' \
-  -d '{"model":"gpt-5.6-sol","messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"gpt-5.6-sol","input":"hi"}'
 ```
 
 The console's **Client Examples** page has copyable and browser-testable
 examples for GPT-5.6 Luna/Sol/Terra, Claude Sonnet 5, and the other supported
 models.
+
+For a local smoke test, export a placeholder-replaced proxy key and run:
+
+```bash
+export GHCP_TOKEN="ghcp_YOUR_KEY"
+./scripts/ping-models.sh gpt-5.6-luna gpt-5.6-terra gpt-5.6-sol claude-sonnet-5
+```
+
+The script sends GPT models to `/v1/responses` and Claude Sonnet 5 to
+`/v1/messages`, matching the Client Examples page.
 
 ## Local development
 
