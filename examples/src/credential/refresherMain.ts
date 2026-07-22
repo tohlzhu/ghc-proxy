@@ -26,11 +26,17 @@ function buildRepo(pool: Pool): AccountRepo {
       );
       return r.rows.map((row) => ({ id: row.id as string }));
     },
-    async loadGhoToken(accountId) {
-      const r = await pool.query(`SELECT oauth_token_enc FROM accounts WHERE id = $1`, [accountId]);
+    async loadCredential(accountId) {
+      const r = await pool.query(
+        `SELECT oauth_token_enc, api_base FROM accounts WHERE id = $1`,
+        [accountId],
+      );
       const blob = r.rows[0]?.oauth_token_enc as Buffer | undefined;
       if (!blob) throw new Error(`账号 ${accountId} 无 oauth_token`);
-      return decryptToken(blob);
+      return {
+        token: decryptToken(blob),
+        apiBase: r.rows[0]?.api_base as string,
+      };
     },
     async markRefreshed(accountId, refreshAt, apiBase) {
       await pool.query(

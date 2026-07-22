@@ -5,12 +5,13 @@ GHC has two auth shapes decided by which OAuth client minted the credential:
 * **Editor client** (``Iv1.*`` GitHub App → ``ghu_``): the durable token MUST be
   exchanged at ``GET api.github.com/copilot_internal/v2/token`` for a short-lived
   (~30 min) Copilot bearer (token B), refreshed before expiry.
-* **CLI client** (``Ov23*`` OAuth App → ``gho_``): the exchange endpoint returns
-  **404**; the durable token is used DIRECTLY as the model-API bearer.
+* **CLI client** (``Ov23*`` OAuth App → ``gho_``): the durable token is used
+  DIRECTLY as the model-API bearer without calling the exchange endpoint.
 
-The service supports BOTH: it tries the exchange, falls back to direct-bearer on
-404, caches the result, and refreshes token B before it expires. A 401/403 on the
-A 401, or a 403 explicitly identifying login expiry, means the durable login is
+The service supports BOTH: it classifies known prefixes, preserves a 404
+direct-bearer fallback for legacy unprefixed tokens, caches the result, and
+refreshes token B before it expires. A 401, or a 403 explicitly identifying
+login expiry, means the durable login is
 dead and must propagate as ``CopilotAuthExpired`` (so the forwarder quarantines
 and rebinds). Other 403 responses are transient and must not quarantine.
 """
@@ -64,9 +65,13 @@ class Clock:
 
 
 class Acct:
-    def __init__(self, account_id="acc1", oauth_token="ghu_DURABLE"):
+    def __init__(
+        self, account_id="acc1", oauth_token="ghu_DURABLE",
+        api_base="https://api.enterprise.githubcopilot.com",
+    ):
         self.id = account_id
         self.oauth_token = oauth_token
+        self.api_base = api_base
 
 
 def _svc(responses, *, clock=None, **kw):
@@ -79,6 +84,30 @@ async def test_exchange_returns_short_lived_token_b():
     svc, _ = _svc([FakeResp(200, {"token": "tokB", "expires_at": 1000 + 1800})], clock=clock)
     bearer = await svc.bearer_for(Acct())
     assert bearer == "tokB"
+
+
+async def test_exchange_uses_valid_plan_specific_api_endpoint():
+    svc, _ = _svc([FakeResp(200, {
+        "token": "tokB",
+        "expires_at": 9999999999,
+        "endpoints": {"api": "https://api.business.githubcopilot.com/"},
+    })])
+    account = Acct(oauth_token="ghu_DURABLE")
+    await svc.bearer_for(account)
+    account.api_base = "https://api.enterprise.githubcopilot.com"
+    assert svc.api_base_for(account) == "https://api.business.githubcopilot.com"
+
+
+async def test_exchange_rejects_untrusted_api_endpoint():
+    svc, _ = _svc([FakeResp(200, {
+        "token": "tokB",
+        "expires_at": 9999999999,
+        "endpoints": {"api": "https://attacker.example"},
+    })])
+    account = Acct(oauth_token="ghu_DURABLE")
+    account.api_base = "https://api.enterprise.githubcopilot.com"
+    await svc.bearer_for(account)
+    assert svc.api_base_for(account) == account.api_base
 
 
 async def test_exchange_uses_token_scheme_not_bearer_for_durable_token():
@@ -111,11 +140,19 @@ async def test_token_b_refreshes_within_skew_window():
     assert len(svc._http.calls) == 2
 
 
-async def test_404_falls_back_to_direct_bearer():
-    # CLI-minted gho_ token: exchange 404s, durable token is the bearer.
-    svc, _ = _svc([FakeResp(404, content=b'{"message":"Not Found"}')])
+async def test_gho_is_direct_without_calling_exchange():
+    # A valid CLI token must never be exposed to or rejected by the editor
+    # exchange endpoint. GitHub currently returns 403 for this invalid flow.
+    svc, _ = _svc([FakeResp(403, content=b'{"message":"Forbidden"}')])
     bearer = await svc.bearer_for(Acct(oauth_token="gho_CLI"))
     assert bearer == "gho_CLI"
+    assert svc._http.calls == []
+
+
+async def test_404_falls_back_for_legacy_unprefixed_direct_bearer():
+    svc, _ = _svc([FakeResp(404, content=b'{"message":"Not Found"}')])
+    bearer = await svc.bearer_for(Acct(oauth_token="legacy-token"))
+    assert bearer == "legacy-token"
 
 
 async def test_404_for_editor_token_is_transient_not_direct():
@@ -126,11 +163,11 @@ async def test_404_for_editor_token_is_transient_not_direct():
 
 async def test_direct_mode_is_cached_and_not_reprobed_each_call():
     clock = Clock(1000.0)
-    svc, _ = _svc([FakeResp(404)], clock=clock, direct_ttl_s=1800)
+    svc, _ = _svc([], clock=clock, direct_ttl_s=1800)
     await svc.bearer_for(Acct(oauth_token="gho_CLI"))
     clock.t = 1000 + 100
     await svc.bearer_for(Acct(oauth_token="gho_CLI"))
-    assert len(svc._http.calls) == 1   # direct decision cached, no re-probe
+    assert svc._http.calls == []
 
 
 async def test_401_on_exchange_raises_auth_expired():
@@ -261,9 +298,8 @@ async def test_credential_rotation_forces_reexchange_for_same_account_id():
 
 async def test_direct_mode_cache_does_not_survive_credential_rotation():
     svc, _ = _svc([
-        FakeResp(404),
         FakeResp(200, {"token": "tokB-new", "expires_at": 9999999999}),
     ])
     assert await svc.bearer_for(Acct(oauth_token="gho_OLD")) == "gho_OLD"
     assert await svc.bearer_for(Acct(oauth_token="ghu_NEW")) == "tokB-new"
-    assert len(svc._http.calls) == 2
+    assert len(svc._http.calls) == 1

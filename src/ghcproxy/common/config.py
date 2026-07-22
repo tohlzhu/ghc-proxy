@@ -42,8 +42,8 @@ class UpstreamConfig(BaseModel):
 
     default_api_base: str = "https://api.enterprise.githubcopilot.com"
     github_api_base: str = "https://api.github.com"
-    # Path on github_api_base that exchanges a durable OAuth token for a
-    # short-lived Copilot bearer (token B). 404 here => direct-bearer fallback.
+    # Path on github_api_base that exchanges a ghu_ editor credential for a
+    # short-lived Copilot bearer (token B). gho_ credentials never call it.
     token_exchange_path: str = "/copilot_internal/v2/token"
     integration_id: str = "copilot-developer-cli"
     editor_version: str = "copilot/1.0.61"
@@ -60,12 +60,12 @@ class DeviceFlowConfig(BaseModel):
     # copilot-api, etc.). Which client you use decides the auth shape the token
     # service must take:
     #   * CLI OAuth App (``Ov23ctDVkRmgkPke0Mmm``) mints ``gho_`` → used
-    #     DIRECTLY as bearer (token exchange returns 404). This is the default
+    #     DIRECTLY as bearer without a token-exchange request. This is the default
     #     and matches integration_id=copilot-developer-cli above.
     #   * Editor GitHub App (e.g. ``Iv1.b507a08c87ecfe98``) mints ``ghu_`` →
     #     must be EXCHANGED at copilot_internal/v2/token for a ~30 min token B.
-    # The token service supports both (try-exchange, fall back to direct), so
-    # either client works; override per deployment via
+    # The token service supports both by classifying the token prefix, so either
+    # client works; override per deployment via
     # GHCPROXY_DEVICE_FLOW__CLIENT_ID. A placeholder value here would make
     # GitHub's POST /login/device/code return 404 (see device_flow.py guard).
     client_id: str = "Ov23ctDVkRmgkPke0Mmm"

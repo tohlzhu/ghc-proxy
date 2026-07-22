@@ -10,8 +10,8 @@ Implements the ``send`` contract the Forwarder uses. Two modes:
 Auth: the bearer is resolved per-request via the token service — a short-lived
 Copilot token B for editor/``ghu_`` accounts (exchanged at
 ``copilot_internal/v2/token``), or the durable token directly for CLI/``gho_``
-accounts (whose exchange 404s). On a 401/403 the cached bearer is invalidated so
-the rebind/retry re-resolves instead of reusing a dead token.
+accounts (without an exchange request). On a 401/403 the cached bearer is
+invalidated so the rebind/retry re-resolves instead of reusing a dead token.
 
 Bearer-resolution failures are mapped to synthetic responses so the rest of the
 stack (Forwarder / app streaming path) handles them with its existing logic:
@@ -89,7 +89,11 @@ class HttpxUpstream:
             self._tokens.invalidate(account.id)
 
     def _url(self, account, path: str) -> str:
-        base = (account.api_base or self._cfg.default_api_base).rstrip("/")
+        base = account.api_base
+        resolver = getattr(self._tokens, "api_base_for", None)
+        if callable(resolver):
+            base = resolver(account)
+        base = (base or self._cfg.default_api_base).rstrip("/")
         return f"{base}{path}"
 
     async def send(self, *, account, path, method, headers, body, anthropic) -> UpstreamResult:

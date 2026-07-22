@@ -47,6 +47,7 @@ class CredentialVerdict:
     valid: bool
     status: str
     detail: str | None = None
+    api_base: str | None = None
 
 
 @dataclass
@@ -89,8 +90,11 @@ async def validate_credential(
     try:
         if tokens is None:
             bearer = token
+            resolved_api_base = api_base
         else:
             bearer = await tokens.bearer_for(probe)
+            resolver = getattr(tokens, "api_base_for", None)
+            resolved_api_base = resolver(probe) if callable(resolver) else api_base
     except CopilotAuthExpired:
         return _empty("credential rejected at token exchange (401/403) — needs Re-login")
     except CopilotTokenUnavailable:
@@ -106,7 +110,7 @@ async def validate_credential(
 
     # 2) Confirm the credential actually works against the model API.
     headers = build_upstream_headers(cfg, bearer, anthropic=False)
-    url = f"{api_base.rstrip('/')}/models"
+    url = f"{resolved_api_base.rstrip('/')}/models"
     try:
         resp = await http.get(url, headers=headers, timeout=20.0)
     except Exception:  # network/DNS/TLS/timeout: inconclusive, not a dead login
@@ -117,4 +121,5 @@ async def validate_credential(
     if resp.status_code != 200:
         return _empty(f"validation inconclusive (model API returned {resp.status_code}) — retry or Re-login")
 
-    return CredentialVerdict(valid=True, status="idle", detail=None)
+    return CredentialVerdict(
+        valid=True, status="idle", detail=None, api_base=resolved_api_base)

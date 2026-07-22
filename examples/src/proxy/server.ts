@@ -18,7 +18,7 @@ interface Deps {
   pool: Pool;
   redis: Redis;
   authenticateKey: (authHeader?: string) => Promise<{ userId: string; keyId: string }>;
-  loadGhoToken: (accountId: string) => Promise<string>;
+  loadCredential: (accountId: string) => Promise<{ token: string; apiBase: string }>;
   emit: (topic: string, event: object) => void; // Kafka 生产者（异步、不阻塞）
 }
 
@@ -55,7 +55,7 @@ interface ForwardArgs {
 }
 
 async function forward(deps: Deps, a: ForwardArgs) {
-  const { pool, redis, loadGhoToken, emit } = deps;
+  const { pool, redis, loadCredential, emit } = deps;
 
   // 至多重试一次：用于「账号登录失效 → 改路由 → 再试」。
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -71,7 +71,8 @@ async function forward(deps: Deps, a: ForwardArgs) {
     }
 
     try {
-      const tok = await getCopilotToken(redis, accountId, () => loadGhoToken(accountId));
+      const tok = await getCopilotToken(
+        redis, accountId, () => loadCredential(accountId));
       const upstream = await fetch(`${tok.apiBase}/chat/completions`, {
         method: "POST",
         headers: {

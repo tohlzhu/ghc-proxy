@@ -13,8 +13,8 @@ import { exchange, LoginExpiredError } from "./tokenExchange.js";
 export interface AccountRepo {
   /** 取到期需刷新、且 status 健康的账号。 */
   listDueForRefresh(now: number, limit: number): Promise<Array<{ id: string }>>;
-  /** 解密读出 gho_ token。 */
-  loadGhoToken(accountId: string): Promise<string>;
+  /** 解密读出长效 token，并保留账号配置的模型 API endpoint。 */
+  loadCredential(accountId: string): Promise<{ token: string; apiBase: string }>;
   /** 写回下次刷新时间与 api_base。 */
   markRefreshed(accountId: string, refreshAt: number, apiBase: string): Promise<void>;
   /** 标记登录失效，待操作人员重新登录。 */
@@ -32,7 +32,8 @@ export function startRefresher(redis: Redis, repo: AccountRepo, onAudit: (e: obj
       const got = await redis.set(lockKey, "refresher", "EX", config.refresh.lockTtlSeconds, "NX");
       if (!got) continue; // 别的副本在处理
       try {
-        const tok = await exchange(await repo.loadGhoToken(acct.id));
+        const credential = await repo.loadCredential(acct.id);
+        const tok = await exchange(credential.token, credential.apiBase);
         const ttl = Math.max(
           30,
           tok.expires_at - Math.floor(Date.now() / 1000) - config.refresh.skewSeconds,

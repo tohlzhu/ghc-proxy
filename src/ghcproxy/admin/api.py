@@ -133,7 +133,7 @@ def build_admin_router(ctx) -> APIRouter:
             submitted_token = (a.oauth_token or "").strip()
             account_id, status = await ctx.repo.create_account(
                 login, submitted_token if verdict.valid else None,
-                plan=a.plan, api_base=a.api_base,
+                plan=a.plan, api_base=verdict.api_base or a.api_base,
                 status=verdict.status, last_error=verdict.detail)
             # Report against the EFFECTIVE persisted status, which may differ from
             # the fresh verdict when the upsert preserved existing state (an idle

@@ -670,6 +670,25 @@ def test_create_account_returned_id_is_persisted_account():
     assert res["id"] in repo.accounts
 
 
+def test_create_account_persists_exchange_api_endpoint():
+    client, repo, ctx = _client()
+
+    async def validate_with_endpoint(**_):
+        from ghcproxy.credential.validate import CredentialVerdict
+        return CredentialVerdict(
+            True, "idle", api_base="https://api.business.githubcopilot.com")
+
+    ctx.validate_credential = validate_with_endpoint
+    r = client.post("/admin/accounts", headers=H, json={"accounts": [{
+        "login": "octo-1",
+        "oauth_token": "ghu_valid",
+        "api_base": "https://api.enterprise.githubcopilot.com",
+    }]})
+    assert r.status_code == 200
+    account_id = r.json()["accounts"][0]["id"]
+    assert repo.accounts[account_id].api_base == "https://api.business.githubcopilot.com"
+
+
 # -- re-submit / upsert semantics (must not destroy an existing credential) --
 
 def test_recreate_existing_account_with_blank_credential_preserves_it():

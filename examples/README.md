@@ -4,8 +4,8 @@
 > 实际运行代码见 [`../src/ghcproxy/`](../src/ghcproxy/)，部署见 [`../deploy/`](../deploy/)，
 > 索引见 [`../ghc-proxy-design.md`](../ghc-proxy-design.md) §10。本目录仅留作设计对照，**勿用于生产**。
 >
-> 注意：此处早期片段假设「`gho_` → 短效 copilot token 两段式换取」，
-> 实测已修正为「`gho_` 直接作 Bearer」（见设计文档 §2.1）。
+> 凭证示例已按当前结论修正：`gho_` 直接作 Bearer 且不访问换取端点；
+> `ghu_` 才换取短效 token B（见设计文档 §2.1）。
 
 > 配合设计文档 [`../ghc-proxy-design.md`](../ghc-proxy-design.md) 阅读。
 > 这些是**说明性骨架/片段**，展示关键机制（token 交换、主动刷新、1:1 绑定、协议转换、部署），
@@ -18,7 +18,7 @@
 | `src/common/config.ts` | 集中配置；端点、客户端 header、client_id、刷新策略（占位）。 |
 | `src/common/crypto.ts` | `gho_` token 的 AES-256-GCM 信封加密示例。 |
 | `src/credential/deviceFlow.ts` | Device Flow 登录：吐 `user_code` 给真人，轮询取 `gho_` token。 |
-| `src/credential/tokenExchange.ts` | `gho_` → 短效 Copilot token 交换 + Redis 缓存（每账号抢锁防惊群）。 |
+| `src/credential/tokenExchange.ts` | `gho_` 直连 / `ghu_` 换取短效 Copilot token + Redis 缓存。 |
 | `src/credential/refresher.ts` | 主动刷新 worker；登录失效则隔离账号。 |
 | `src/router/binding.ts` | 1:1 粘性绑定与空闲账号原子分配（`FOR UPDATE SKIP LOCKED` + 双 UNIQUE）。 |
 | `src/proxy/server.ts` | 代理入口骨架：鉴权 → 路由 → 转发 → 失败改路由重试。 |

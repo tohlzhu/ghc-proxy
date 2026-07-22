@@ -42,10 +42,14 @@ class FakeHttp:
 class FakeTokens:
     """Token service stub: returns a bearer, or raises a chosen exception."""
 
-    def __init__(self, bearer="tokB", raise_expired=False, raise_transient=False):
+    def __init__(
+        self, bearer="tokB", raise_expired=False, raise_transient=False,
+        api_base=None,
+    ):
         self.bearer = bearer
         self.raise_expired = raise_expired
         self.raise_transient = raise_transient
+        self.api_base = api_base
         self.invalidated = []
         self.forgotten = []
 
@@ -61,6 +65,9 @@ class FakeTokens:
 
     def forget(self, account_id):
         self.forgotten.append(account_id)
+
+    def api_base_for(self, account):
+        return self.api_base or account.api_base
 
 
 CFG = UpstreamConfig()
@@ -97,6 +104,15 @@ async def test_valid_credential_is_idle():
     assert v.status == "idle"
     assert v.detail is None
     assert http.calls and http.calls[0][0].endswith("/models")
+
+
+async def test_valid_ghu_uses_and_returns_exchange_api_endpoint():
+    http = FakeHttp(status=200, body=b'{"data":[]}')
+    api_base = "https://api.business.githubcopilot.com"
+    v = await _validate(
+        "ghu_valid", http=http, tokens=FakeTokens(api_base=api_base))
+    assert http.calls[0][0] == f"{api_base}/models"
+    assert v.api_base == api_base
 
 
 async def test_valid_credential_without_token_service_uses_token_directly():
