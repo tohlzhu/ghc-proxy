@@ -10,8 +10,8 @@ server:
 # 操作人员 Device Flow 登录所用的公开 OAuth 客户端 ID（非密钥：每次 device-flow
 # 请求都明文携带，litellm/copilot-api 等公开实现亦内置该值）。两种客户端决定 token
 # 形态与认证方式（token service 两条路径都支持）：
-#   * CLI OAuth App（Ov23ctDVkRmgkPke0Mmm）→ 颁发 gho_，直接作 Bearer（换取端点返回
-#     404）。这是默认值，与 upstream.integration_id=copilot-developer-cli 一致；
+#   * CLI OAuth App（Ov23ctDVkRmgkPke0Mmm）→ 颁发 gho_，直接作 Bearer，且不访问
+#     换取端点。这是默认值，与 upstream.integration_id=copilot-developer-cli 一致；
 #   * 编辑器 GitHub App（如 Iv1.b507a08c87ecfe98）→ 颁发 ghu_，必须经
 #     copilot_internal/v2/token 换取 ~30 分钟短效 token B。
 # 注意：若把 client_id 配成占位符（含 < >），GitHub 的 POST /login/device/code 会返回
@@ -27,7 +27,7 @@ device_flow:
 upstream:
   default_api_base: "https://api.enterprise.githubcopilot.com"
   github_api_base: "https://api.github.com"
-  token_exchange_path: "/copilot_internal/v2/token"  # 换取短效 token B；404 → 直连回退
+  token_exchange_path: "/copilot_internal/v2/token"  # 仅 ghu_ 换取短效 token B
   integration_id: "copilot-developer-cli"
   editor_version: "copilot/1.0.61"
   editor_plugin_version: "copilot/1.0.61"

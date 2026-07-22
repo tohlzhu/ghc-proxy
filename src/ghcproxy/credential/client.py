@@ -7,7 +7,8 @@ can quarantine the account and re-route the user).
 The bearer passed in is whatever the token service resolved: either a
 short-lived Copilot token B (editor/``ghu_`` accounts, exchanged at
 ``copilot_internal/v2/token``) or the durable token used directly (CLI/``gho_``
-accounts, whose exchange 404s). Header *identity* is independent of which.
+accounts, which never call the exchange endpoint). Header *identity* is
+independent of which.
 
 The header set mirrors a real editor client (cross-checked against litellm's
 ``get_copilot_default_headers`` and the live Copilot CLI) to keep prompt-cache

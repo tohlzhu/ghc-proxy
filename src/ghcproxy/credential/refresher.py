@@ -5,9 +5,9 @@
 * **Editor/``ghu_`` accounts** need their short-lived Copilot token B (from
   ``copilot_internal/v2/token``) refreshed before it expires (~30 min). Calling
   the token service does exactly that as a side effect.
-* **CLI/``gho_`` accounts** have a long-lived durable token (exchange 404s); for
-  them the token service returns the durable token directly and "refresh"
-  degenerates to a liveness probe.
+* **CLI/``gho_`` accounts** have a long-lived durable token; the token service
+  returns it directly without an exchange request and "refresh" degenerates to
+  a liveness probe.
 
 Each tick resolves the bearer through the token service (refreshing token B if
 due), then calls ``GET {api_base}/models`` to confirm the account still works. A
@@ -69,6 +69,9 @@ class Refresher:
         """Return True if the account is healthy."""
         try:
             bearer = await self._bearer(account)
+            resolver = getattr(getattr(self._ctx, "tokens", None),
+                               "api_base_for", None)
+            api_base = resolver(account) if callable(resolver) else account.api_base
         except CopilotAuthExpired:
             await self._ctx.repo.quarantine_account(account.id, "refresh: login expired")
             await self._ctx.sink.audit({"event": "quarantine", "account": account.id,
@@ -81,7 +84,7 @@ class Refresher:
             return True
         headers = build_upstream_headers(self._ctx.cfg.upstream, bearer,
                                          anthropic=False)
-        url = f"{account.api_base.rstrip('/')}/models"
+        url = f"{api_base.rstrip('/')}/models"
         try:
             resp = await self._ctx.http.get(url, headers=headers, timeout=20.0)
         except Exception as exc:
@@ -103,7 +106,7 @@ class Refresher:
             return True
         nxt = dt.datetime.now(dt.timezone.utc) + dt.timedelta(
             seconds=self._ctx.cfg.refresh.revalidate_interval_s)
-        await self._ctx.repo.mark_seen(account.id, nxt)
+        await self._ctx.repo.mark_seen(account.id, nxt, api_base=api_base)
         return True
 
     async def tick(self) -> int:

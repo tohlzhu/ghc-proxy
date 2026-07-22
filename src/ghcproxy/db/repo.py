@@ -143,10 +143,13 @@ class PgRepo:
             account_id, status)
         return row is not None
 
-    async def mark_seen(self, account_id: str, refresh_at: dt.datetime) -> None:
+    async def mark_seen(
+        self, account_id: str, refresh_at: dt.datetime, api_base: str | None = None,
+    ) -> None:
         await self._pool.execute(
-            "UPDATE accounts SET last_seen_at=now(), refresh_at=$2, last_error=NULL, "
-            "updated_at=now() WHERE id=$1", account_id, refresh_at)
+            "UPDATE accounts SET last_seen_at=now(), refresh_at=$2, "
+            "api_base=COALESCE($3, api_base), last_error=NULL, updated_at=now() "
+            "WHERE id=$1", account_id, refresh_at, api_base)
 
     async def due_for_revalidation(self, now: dt.datetime, limit: int = 50) -> list[Account]:
         rows = await self._pool.fetch(

@@ -27,6 +27,13 @@ tenant IDs, credentials, tokens, or customer data.
 Prompt details are sent only to Kafka. They are neither stored in the
 database nor exposed by the console.
 
+CLI-issued `gho_` credentials are sent directly to the Copilot model API and
+never to `api.github.com/copilot_internal/v2/token`. Editor-issued `ghu_`
+credentials use that endpoint with `Authorization: token <ghu_...>` to obtain
+the short-lived bearer used by the model API. When the exchange returns a
+plan-specific `endpoints.api`, the proxy validates, uses, and persists that
+HTTPS `*.githubcopilot.com` endpoint.
+
 ## Documentation map
 
 | Document | Use it for |

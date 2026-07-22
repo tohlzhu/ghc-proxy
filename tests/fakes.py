@@ -90,10 +90,12 @@ class FakeRepo:
     async def get_account(self, account_id: str) -> AccountRow | None:
         return self.accounts.get(account_id)
 
-    async def mark_seen(self, account_id: str, refresh_at) -> None:
+    async def mark_seen(self, account_id: str, refresh_at, api_base=None) -> None:
         acc = self.accounts.get(account_id)
         if acc:
             acc.last_error = None
+            if api_base:
+                acc.api_base = api_base
 
     async def create_device_session(
         self, login, device_code, user_code, verification_uri, interval_s, expires_at,

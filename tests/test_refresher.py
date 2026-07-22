@@ -14,8 +14,10 @@ class FakeHttp:
         self.status = status
         self.body = body
         self.raise_exc = raise_exc
+        self.calls = []
 
     async def get(self, url, headers=None, timeout=None):
+        self.calls.append(url)
         if self.raise_exc:
             raise self.raise_exc
 
@@ -36,10 +38,14 @@ class FakeSink:
 class FakeTokens:
     """Token service stub: returns a bearer, or raises a chosen exception."""
 
-    def __init__(self, bearer="tokB", raise_expired=False, raise_transient=False):
+    def __init__(
+        self, bearer="tokB", raise_expired=False, raise_transient=False,
+        api_base=None,
+    ):
         self.bearer = bearer
         self.raise_expired = raise_expired
         self.raise_transient = raise_transient
+        self.api_base = api_base
         self.invalidated = []
 
     async def bearer_for(self, account):
@@ -53,6 +59,9 @@ class FakeTokens:
 
     def invalidate(self, account_id):
         self.invalidated.append(account_id)
+
+    def api_base_for(self, account):
+        return self.api_base or account.api_base
 
 
 class FakeCtx:
@@ -78,6 +87,18 @@ async def test_healthy_account_marked_seen():
     ok = await Refresher(ctx).validate_account(_account())
     assert ok is True
     assert repo.accounts["acc1"].status == "bound"  # not quarantined
+
+
+async def test_healthy_ghu_uses_and_persists_exchange_api_endpoint():
+    repo = FakeRepo()
+    repo.add_account("acc1", status="bound")
+    http = FakeHttp(status=200, body=b'{"data":[]}')
+    api_base = "https://api.business.githubcopilot.com"
+    ctx = FakeCtx(
+        repo, http, FakeSink(), tokens=FakeTokens(api_base=api_base))
+    assert await Refresher(ctx).validate_account(_account()) is True
+    assert http.calls == [f"{api_base}/models"]
+    assert repo.accounts["acc1"].api_base == api_base
 
 
 async def test_expired_login_quarantines():

@@ -34,16 +34,24 @@ GitHub 官方文档明确支持将 Copilot 作为 OpenClaw 等第三方工具的
 
 ## 2. 技术可行性：GHC 凭证机制（已在本机 + 云端实测验证）
 
-> 本节结论经多方交叉验证：**本机实测**（CLI `1.0.61` 的 `gho_` 凭证：换取端点 404→直连 Bearer 跑通 GPT/Claude，且 prompt cache 命中）、**公开实现源码**（litellm / OpenCode / copilot-api / stencila 的编辑器 `ghu_` 换取路径）、以及对各源结论的对抗式核验。两种认证形态都已纳入实现。
+> 本节结论经多方交叉验证：**本机实测**（CLI `1.0.61` 的 `gho_` 凭证直连模型 API 成功；截至 2026-07-22，误调换取端点返回 403）、**公开实现源码**（LiteLLM / OpenCode / copilot-api / stencila 的编辑器 `ghu_` 换取路径）、以及对各源结论的对抗式核验。两种认证形态都已纳入实现。
 
 ### 2.1 凭证模型（设计的技术基石 —— 两级 token，按客户端自适应）
 
-> ⚠️ **重要结论（多方交叉验证）**：GHC 认证是**两级**的，具体走哪条路径取决于长效凭证由哪个 OAuth 客户端签发。本服务两条路径都实现（先尝试换取，404 则回退直连），由 `CopilotTokenService` 统一封装：
+> **2026-07-22 更新**：换取端点现会拒绝 CLI `gho_` token（本机实测为 403），
+> 但同一 token 直连模型 `/models` 返回 200。下述按前缀显式分流的结论取代早期
+> “先换取、404 再回退”的探测方式。
 >
-> - **编辑器 GitHub App**（如 `Iv1.b507a08c87ecfe98`）签发 `ghu_`（user-to-server）：**必须**以 `Authorization: token <ghu_>` 调 `GET api.github.com/copilot_internal/v2/token` 换取短效 **token B**（带 `expires_at`，约 25–30 分钟），再以 token B 作模型 API 的 Bearer。litellm / OpenCode / copilot-api / stencila 等公开实现走的就是这条。
-> - **CLI OAuth App**（`Ov23...`）签发 `gho_`：换取端点对它返回 **404**（其 scope 为 `gist, read:org, read:user, repo`，不含 `copilot`），故 `gho_` **直接**作 Bearer。本机 Copilot CLI `1.0.61` 实测即此路径。
+> ⚠️ **重要结论（多方交叉验证）**：GHC 认证是**两级**的，具体走哪条路径取决于长效凭证由哪个 OAuth 客户端签发。本服务由 `CopilotTokenService` 按 token 前缀显式分流：
+>
+> - **编辑器 GitHub App**（如 `Iv1.b507a08c87ecfe98`）签发 `ghu_`（user-to-server）：**必须**以 `Authorization: token <ghu_>` 调 `GET api.github.com/copilot_internal/v2/token` 换取短效 **token B**（带 `expires_at`，约 25–30 分钟），再以 token B 作模型 API 的 Bearer；若响应含套餐专属 `endpoints.api`，应校验为 HTTPS `*.githubcopilot.com` 后用于请求并持久化。LiteLLM / OpenCode / copilot-api / stencila 等公开实现走的就是这条。
+> - **CLI OAuth App**（`Ov23...`）签发 `gho_`：`gho_` **直接**作模型 API Bearer，代码不得调用换取端点。本机 Copilot CLI `1.0.61` 实测直连 `/models` 返回 200。
 >
 > 早期文档仅描述了 CLI 直连一种情形；此处补全为两级自适应。
+>
+> 源码交叉验证：[OpenCode 的 `gho_` 直连实现](https://github.com/anomalyco/opencode/blob/0a601cf334b9a83cc2854108a2b860f25e6e7e8e/packages/opencode/src/plugin/github-copilot/copilot.ts#L60-L153)、
+> [LiteLLM 的 `ghu_` 换取实现](https://github.com/BerriAI/litellm/blob/f2479cc704f6e63d5510929d30ce8e11ffe43467/litellm/llms/github_copilot/authenticator.py#L137-L204)、
+> [VS Code Copilot token manager](https://github.com/microsoft/vscode/blob/cc98d9c25c88591342d547cf65c8fefd80c4d6dc/extensions/copilot/src/platform/authentication/node/copilotTokenManager.ts#L218-L397)。
 
 | Token | 来源客户端 | 形态 | 生命周期 | 用途 |
 |---|---|---|---|---|
@@ -90,7 +98,7 @@ GHC CLI 把 OAuth token 落盘在 `~/.copilot/config.json`（JSONC 格式，含 
 refresher 的每个 tick 先经 `CopilotTokenService` 解析账号的模型 API Bearer，再调 `GET {api_base}/models` 确认账号可用：
 
 - 对**编辑器 `ghu_` 账号**：解析时若 token B 已进入过期前窗口（`expires_at - liveness_skew_s`），自动重新换取——这一步就是「短效 token 的定期刷新」；
-- 对 **CLI `gho_` 账号**：换取 404 → 直连，解析退化为存活性探测；长效凭证本身长期有效。
+- 对 **CLI `gho_` 账号**：按前缀直接返回长效 bearer，不发起换取请求；刷新退化为存活性探测。
 
 据解析与探测结果：
 
@@ -136,7 +144,7 @@ Copilot-Vision-Request: true             # 仅当消息含图片（OpenAI image_
 依据 GitHub 官方 *Copilot allowlist reference*（HTTPS / 443）：
 
 - **认证 / 设备流**：`https://github.com/login/*`
-- **Token 换取 / 用户信息**：`https://api.github.com/copilot_internal/*`（编辑器 `ghu_` 账号换取 token B 必经；CLI `gho_` 账号会命中 404 后回退直连）、`https://api.github.com/user`（可选）
+- **Token 换取 / 用户信息**：`https://api.github.com/copilot_internal/*`（仅编辑器 `ghu_` 账号换取 token B 必经；CLI `gho_` 不访问）、`https://api.github.com/user`（可选）
 - **模型 API**：`https://*.githubcopilot.com/*`（含 `*.individual.` / `*.business.` / `*.enterprise.githubcopilot.com`）、`https://copilot-proxy.githubusercontent.com`、`https://origin-tracker.githubusercontent.com`
 - **遥测（可选）**：`https://copilot-telemetry.githubusercontent.com/telemetry`、`https://collector.github.com/*`
 - **实验配置（可选）**：`https://default.exp-tas.com`
@@ -348,7 +356,7 @@ src/ghcproxy/
 ├── credential/
 │   ├── client.py               # 上游 header 构造（静态身份 + 派生头）+ 登录失效判定
 │   ├── headers.py              # 每请求派生 X-Initiator（user/agent）与 Copilot-Vision-Request
-│   ├── token_service.py        # 两级 token 自适应：copilot_internal/v2/token 换取+缓存+刷新，404→直连
+│   ├── token_service.py        # 按前缀分流：gho_ 直连；ghu_ 换取、缓存并刷新 token B
 │   ├── device_flow.py          # GitHub Device Flow（吐 user_code，轮询取长效 token）
 │   ├── validate.py             # 凭证按需校验（Create Account 用）：解析 bearer + GET /models → idle/quarantined 判定
 │   └── refresher.py            # token B 刷新 + 存活性校验 worker（抢锁单例 + 心跳）

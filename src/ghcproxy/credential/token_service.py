@@ -8,18 +8,19 @@ account's durable token:
   with ``Authorization: token <durable>``) for a short-lived **token B** that
   carries ``token`` + ``expires_at`` (and sometimes ``refresh_in``). Token B is
   the model-API bearer; it must be refreshed before expiry (~25-30 min).
-* **CLI client** (``Ov23...`` OAuth App → ``gho_``): the exchange endpoint returns
-  **404**; the durable token is used DIRECTLY as the model-API bearer.
+* **CLI client** (``Ov23...`` OAuth App → ``gho_``): the durable token is used
+  DIRECTLY as the model-API bearer and must never hit the exchange endpoint.
 
 ``bearer_for(account)`` returns the right bearer for either case. It:
   1. checks a per-account cache (token B, or a "this account is direct-mode" flag);
-  2. on miss, calls the exchange endpoint;
-  3. 200 → cache token B, refreshing ``skew_s`` seconds before ``expires_at``;
-  4. 404 → remember direct-mode for ``direct_ttl_s`` and return the durable token;
-  5. 401, or 403 with an explicit login-expiry response → raise
+  2. on miss, identifies ``gho_`` and caches it as a direct bearer;
+  3. otherwise calls the exchange endpoint (the required ``ghu_`` path);
+  4. 200 → cache token B, refreshing ``skew_s`` seconds before ``expires_at``;
+  5. 404 → preserve the direct fallback for legacy, unprefixed credentials;
+  6. 401, or 403 with an explicit login-expiry response → raise
      ``CopilotAuthExpired`` (durable login is dead → quarantine);
      other 403 responses are transient (for example API rate limiting);
-  6. network error / 5xx / 429 → raise ``CopilotTokenUnavailable`` (transient;
+  7. network error / 5xx / 429 → raise ``CopilotTokenUnavailable`` (transient;
      the caller must NOT quarantine — a flaky GitHub API is not a dead login).
 
 The cache is in-process. Each proxy replica resolves independently; token B is
@@ -31,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from ghcproxy.common.config import UpstreamConfig
 from ghcproxy.credential.client import is_login_expired
@@ -54,6 +56,7 @@ class _Entry:
     refresh_after: float   # wall-clock seconds; re-resolve once clock passes this
     direct: bool           # True => bearer IS the durable token (no exchange)
     durable_token: str     # credential from which this bearer was resolved
+    api_base: str | None    # plan-specific model endpoint from the exchange
 
 
 class CopilotTokenService:
@@ -77,6 +80,13 @@ class CopilotTokenService:
         flight or another coroutine is waiting on it.
         """
         self._cache.pop(account_id, None)
+
+    def api_base_for(self, account) -> str:
+        """Return the endpoint associated with the currently resolved bearer."""
+        entry = self._cache.get(account.id)
+        if entry is not None and entry.durable_token == account.oauth_token:
+            return entry.api_base or account.api_base
+        return account.api_base
 
     def forget(self, account_id: str) -> None:
         """Drop cached bearer and an idle lock for a one-shot account id.
@@ -125,6 +135,15 @@ class CopilotTokenService:
         )
 
     async def _refresh(self, account) -> str:
+        if str(account.oauth_token).startswith("gho_"):
+            # CLI OAuth tokens are already accepted by the model API. GitHub
+            # currently rejects them at the editor-token exchange endpoint
+            # (observed as 403), so probing that endpoint breaks valid accounts.
+            self._cache[account.id] = _Entry(
+                account.oauth_token, self._clock() + self._direct_ttl_s, direct=True,
+                durable_token=account.oauth_token, api_base=account.api_base)
+            return account.oauth_token
+
         url = self._cfg.github_api_base.rstrip("/") + self._cfg.token_exchange_path
         try:
             resp = await self._http.get(
@@ -158,17 +177,17 @@ class CopilotTokenService:
             token_b = body["token"]
             self._cache[account.id] = _Entry(
                 token_b, self._token_b_refresh_after(body), direct=False,
-                durable_token=account.oauth_token)
+                durable_token=account.oauth_token,
+                api_base=self._exchange_api_base(body, account.api_base))
             return token_b
         if status == 404:
             if str(account.oauth_token).startswith("ghu_"):
                 raise CopilotTokenUnavailable(
                     f"exchange returned 404 for editor token on account {account.id}")
-            # CLI-minted durable token: no exchange, use it directly. Cache the
-            # decision so we don't re-probe the 404 on every request.
+            # Preserve compatibility with legacy, unprefixed direct credentials.
             self._cache[account.id] = _Entry(
                 account.oauth_token, self._clock() + self._direct_ttl_s, direct=True,
-                durable_token=account.oauth_token)
+                durable_token=account.oauth_token, api_base=account.api_base)
             return account.oauth_token
         response_body = getattr(resp, "content", b"") or b""
         if status == 401 or (
@@ -195,3 +214,17 @@ class CopilotTokenService:
         else:
             expires_at = self._clock() + 1500.0
         return expires_at - self._skew_s
+
+    @staticmethod
+    def _exchange_api_base(body: dict, fallback: str) -> str:
+        """Accept only HTTPS Copilot hosts from an exchange response."""
+        endpoints = body.get("endpoints")
+        candidate = endpoints.get("api") if isinstance(endpoints, dict) else None
+        if not isinstance(candidate, str):
+            return fallback
+        parsed = urlsplit(candidate)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https" and (
+                host == "githubcopilot.com" or host.endswith(".githubcopilot.com")):
+            return candidate.rstrip("/")
+        return fallback

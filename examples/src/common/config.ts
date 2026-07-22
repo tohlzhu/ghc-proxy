@@ -11,7 +11,7 @@ export const config = {
     deviceCodeUrl: "https://github.com/login/device/code",
     accessTokenUrl: "https://github.com/login/oauth/access_token",
     verificationUri: "https://github.com/login/device",
-    // gho_ -> copilot token 交换接口
+    // 仅供 ghu_ 编辑器 token 换取短效 Copilot bearer
     tokenExchangePath: "/copilot_internal/v2/token",
     // GHC 客户端公开 OAuth App ID（非密钥）。默认 CLI OAuth App（颁发 gho_，直连作
     // Bearer）；如需编辑器客户端改为 Iv1.b507a08c87ecfe98（颁发 ghu_，需换取 token B）。

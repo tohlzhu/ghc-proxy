@@ -1,9 +1,9 @@
 /**
- * gho_ OAuth token  →  短效 Copilot token 的交换 + Redis 缓存。
+ * 按 OAuth token 类型解析模型 API bearer + Redis 缓存。
  *
  * 核心接口：
  *   GET {github.apiBase}/copilot_internal/v2/token
- *   Authorization: token <gho_...>
+ *   Authorization: token <ghu_...>
  * 返回 { token, expires_at, refresh_in, endpoints: { api } }。
  *
  * 缓存键 copilot_token:{accountId}，TTL = expires_at - now - skew。
@@ -22,16 +22,29 @@ export interface CopilotToken {
 const cacheKey = (accountId: string) => `copilot_token:${accountId}`;
 const lockKey = (accountId: string) => `lock:account:${accountId}`;
 
-/** 调 GitHub 接口换取短效 token（无缓存）。 */
-export async function exchange(ghoToken: string): Promise<CopilotToken> {
+/** 解析 bearer：gho_ 直连；ghu_ 调 GitHub 接口换取短效 token。 */
+export async function exchange(
+  durableToken: string,
+  configuredApiBase = "https://api.individual.githubcopilot.com",
+): Promise<CopilotToken> {
+  if (durableToken.startsWith("gho_")) {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      token: durableToken,
+      expires_at: now + 1800,
+      refresh_in: 1800,
+      apiBase: configuredApiBase,
+    };
+  }
+
   const res = await fetch(config.github.apiBase + config.github.tokenExchangePath, {
     headers: {
-      Authorization: `token ${ghoToken}`,
+      Authorization: `token ${durableToken}`,
       Accept: "application/json",
       "User-Agent": config.upstreamHeaders["User-Agent"],
     },
   });
-  if (res.status === 401) throw new LoginExpiredError("gho_ token 失效，需要重新登录。");
+  if (res.status === 401) throw new LoginExpiredError("OAuth token 失效，需要重新登录。");
   if (!res.ok) throw new Error(`token 交换失败: ${res.status}`);
 
   const data = (await res.json()) as {
@@ -52,7 +65,7 @@ export async function exchange(ghoToken: string): Promise<CopilotToken> {
 export async function getCopilotToken(
   redis: Redis,
   accountId: string,
-  loadGhoToken: () => Promise<string>,
+  loadCredential: () => Promise<{ token: string; apiBase: string }>,
 ): Promise<CopilotToken> {
   const cached = await redis.get(cacheKey(accountId));
   if (cached) return JSON.parse(cached) as CopilotToken;
@@ -67,7 +80,8 @@ export async function getCopilotToken(
   }
 
   try {
-    const tok = await exchange(await loadGhoToken());
+    const credential = await loadCredential();
+    const tok = await exchange(credential.token, credential.apiBase);
     const ttl = Math.max(30, tok.expires_at - Math.floor(Date.now() / 1000) - config.refresh.skewSeconds);
     await redis.set(cacheKey(accountId), JSON.stringify(tok), "EX", ttl);
     return tok;

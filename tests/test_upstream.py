@@ -12,9 +12,10 @@ from ghcproxy.proxy.upstream import HttpxUpstream
 
 
 class FakeTokenService:
-    def __init__(self, bearer="tokB", raise_exc=None):
+    def __init__(self, bearer="tokB", raise_exc=None, api_base=None):
         self.bearer = bearer
         self.raise_exc = raise_exc
+        self.api_base = api_base
         self.calls = []
         self.invalidated = []
 
@@ -26,6 +27,9 @@ class FakeTokenService:
 
     def invalidate(self, account_id):
         self.invalidated.append(account_id)
+
+    def api_base_for(self, account):
+        return self.api_base or account.api_base
 
 
 class Acct:
@@ -158,4 +162,14 @@ async def test_send_targets_account_api_base(captured):
                   path="/chat/completions", method="POST", headers={},
                   body=b'{"messages":[]}', anthropic=False)
     assert captured["url"] == "https://api.individual.githubcopilot.com/chat/completions"
+    await client.aclose()
+
+
+async def test_send_targets_exchange_api_base(captured):
+    ts = FakeTokenService(api_base="https://api.business.githubcopilot.com")
+    client = _client_capturing(captured)
+    up = HttpxUpstream(UpstreamConfig(), client, token_service=ts)
+    await up.send(account=Acct(), path="/chat/completions", method="POST",
+                  headers={}, body=b'{"messages":[]}', anthropic=False)
+    assert captured["url"] == "https://api.business.githubcopilot.com/chat/completions"
     await client.aclose()
