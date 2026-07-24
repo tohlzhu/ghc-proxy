@@ -57,6 +57,13 @@ def test_initiator_is_agent_when_assistant_message_present():
     assert derive_initiator(body) == "agent"
 
 
+def test_initiator_is_user_for_new_human_turn_after_assistant_history():
+    body = (b'{"messages":[{"role":"user","content":"hi"},'
+            b'{"role":"assistant","content":"hello"},'
+            b'{"role":"user","content":"new question"}]}')
+    assert derive_initiator(body) == "user"
+
+
 def test_initiator_is_agent_when_tool_message_present():
     body = b'{"messages":[{"role":"user","content":"hi"},{"role":"tool","content":"result"}]}'
     assert derive_initiator(body) == "agent"
@@ -64,6 +71,19 @@ def test_initiator_is_agent_when_tool_message_present():
 
 def test_initiator_is_agent_for_responses_function_output():
     body = b'{"input":[{"type":"function_call_output","call_id":"c1","output":"ok"}]}'
+    assert derive_initiator(body) == "agent"
+
+
+def test_initiator_is_agent_for_anthropic_tool_result():
+    body = (b'{"messages":[{"role":"assistant","content":['
+            b'{"type":"tool_use","id":"t1"}]},{"role":"user","content":['
+            b'{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}]}')
+    assert derive_initiator(body) == "agent"
+
+
+def test_initiator_is_agent_for_claude_code_compaction():
+    body = (b'{"system":[{"type":"text","text":"<compact-summary>\\nSummarize"}],'
+            b'"messages":[{"role":"user","content":"compact"}]}')
     assert derive_initiator(body) == "agent"
 
 

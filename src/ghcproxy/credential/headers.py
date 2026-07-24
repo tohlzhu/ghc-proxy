@@ -3,11 +3,10 @@
 Two values must be derived from the request body rather than hardcoded, to
 match real editor clients and avoid being flagged / overbilled:
 
-* ``X-Initiator`` — ``agent`` when the conversation already contains an
-  ``assistant`` or ``tool`` message (i.e. an agent follow-up turn), else
-  ``user``. The Copilot backend uses this to separate human-typed messages
-  (billable premium requests) from agent loop follow-ups; hardcoding ``user``
-  multiplies premium-request charges on every agent iteration.
+* ``X-Initiator`` — derived from the latest actionable turn: tool output,
+  assistant continuation, and Claude Code compaction are ``agent``; a new
+  human message is ``user``. The Copilot backend uses this to separate
+  human-typed messages from agent loop follow-ups.
 * ``Copilot-Vision-Request: true`` — when any message carries image content
   (OpenAI ``image_url`` parts or Anthropic ``image`` blocks).
 
@@ -41,12 +40,51 @@ def _load_message_items(body: bytes) -> list[dict]:
 
 
 def derive_initiator(body: bytes) -> str:
-    """``"agent"`` if any message role is assistant/tool, else ``"user"``."""
-    for msg in _load_message_items(body):
-        if (msg.get("role") in _AGENT_ROLES
-                or msg.get("type") in _AGENT_RESPONSE_TYPES):
-            return "agent"
+    """Derive attribution from the latest actionable turn."""
+    try:
+        payload = json.loads(body)
+    except (ValueError, TypeError):
+        payload = {}
+    if isinstance(payload, dict) and _is_compaction(payload):
+        return "agent"
+
+    items = _load_message_items(body)
+    if not items:
+        return "user"
+    latest = items[-1]
+    if (latest.get("role") in _AGENT_ROLES
+            or latest.get("type") in _AGENT_RESPONSE_TYPES):
+        return "agent"
+    content = latest.get("content")
+    blocks = content if isinstance(content, list) else [content]
+    if any(isinstance(block, dict) and block.get("type") == "tool_result"
+           for block in blocks):
+        return "agent"
     return "user"
+
+
+def _is_compaction(payload: dict) -> bool:
+    system_text = _collect_text(payload.get("system")).lstrip()
+    messages = payload.get("messages")
+    latest_user_text = ""
+    if isinstance(messages, list):
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "user":
+                latest_user_text = _collect_text(message.get("content")).lstrip()
+                break
+    return (system_text.startswith("<compact-summary>")
+            or latest_user_text.startswith("<compact-summary>"))
+
+
+def _collect_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(filter(None, (_collect_text(item) for item in value)))
+    if isinstance(value, dict):
+        text = value.get("text")
+        return text if isinstance(text, str) else ""
+    return ""
 
 
 def _content_has_image(content: Any) -> bool:

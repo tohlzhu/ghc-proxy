@@ -2,7 +2,7 @@
  * Proxy 入口骨架 —— proxy 角色进程运行（无状态，可水平扩展）。
  *
  * 热路径：校验 proxy key → 解析 user → 取 1:1 绑定账号 → 取 copilot token
- *        → 协议归一化 → 转发到 GHC 模型 API → 流式回译 → 异步投 Kafka。
+ *        → 原生协议直通 → 转发到 GHC 模型 API → 异步投 Kafka。
  *
  * 本文件只展示装配与转发主链路；鉴权、限流、Kafka 生产者等以接口形式注入。
  */
@@ -12,7 +12,6 @@ import type { Pool } from "pg";
 import { config } from "../common/config.js";
 import { getCopilotToken, LoginExpiredError } from "../credential/tokenExchange.js";
 import { resolveAccountForUser, rerouteOnFailure, NoIdleAccountError } from "../router/binding.js";
-import { anthropicToOpenAI, streamOpenAIToAnthropic } from "./anthropicAdapter.js";
 
 interface Deps {
   pool: Pool;
@@ -27,9 +26,14 @@ export function buildServer(deps: Deps) {
 
   // ---- Anthropic Messages 入口（Claude Code）----
   app.post("/v1/messages", async (req, reply) => {
-    const { userId, keyId } = await deps.authenticateKey(req.headers.authorization);
-    const openaiReq = anthropicToOpenAI(req.body as Record<string, unknown>);
-    return forward(deps, { userId, keyId, reply, openaiReq, translateBack: true });
+    const { userId, keyId } = await deps.authenticateKey(
+      req.headers.authorization ?? stringHeader(req.headers["x-api-key"]),
+    );
+    return forward(deps, {
+      userId, keyId, reply,
+      requestBody: req.body as Record<string, unknown>,
+      upstreamPath: "/v1/messages",
+    });
   });
 
   // ---- OpenAI 直通入口（Codex / OpenClaw / 通用）----
@@ -37,8 +41,17 @@ export function buildServer(deps: Deps) {
     const { userId, keyId } = await deps.authenticateKey(req.headers.authorization);
     return forward(deps, {
       userId, keyId, reply,
-      openaiReq: req.body as Record<string, unknown>,
-      translateBack: false,
+      requestBody: req.body as Record<string, unknown>,
+      upstreamPath: "/chat/completions",
+    });
+  });
+
+  app.post("/v1/responses", async (req, reply) => {
+    const { userId, keyId } = await deps.authenticateKey(req.headers.authorization);
+    return forward(deps, {
+      userId, keyId, reply,
+      requestBody: req.body as Record<string, unknown>,
+      upstreamPath: "/responses",
     });
   });
 
@@ -50,8 +63,8 @@ interface ForwardArgs {
   userId: string;
   keyId: string;
   reply: import("fastify").FastifyReply;
-  openaiReq: Record<string, unknown>;
-  translateBack: boolean;
+  requestBody: Record<string, unknown>;
+  upstreamPath: "/v1/messages" | "/chat/completions" | "/responses";
 }
 
 async function forward(deps: Deps, a: ForwardArgs) {
@@ -73,14 +86,14 @@ async function forward(deps: Deps, a: ForwardArgs) {
     try {
       const tok = await getCopilotToken(
         redis, accountId, () => loadCredential(accountId));
-      const upstream = await fetch(`${tok.apiBase}/chat/completions`, {
+      const upstream = await fetch(`${tok.apiBase}${a.upstreamPath}`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${tok.token}`,
           "Content-Type": "application/json",
           ...config.upstreamHeaders,
         },
-        body: JSON.stringify(a.openaiReq),
+        body: JSON.stringify(a.requestBody),
       });
 
       if (upstream.status === 401) {
@@ -94,19 +107,20 @@ async function forward(deps: Deps, a: ForwardArgs) {
       }
 
       // 计量 + prompt 留存（异步）。
-      emit(config.kafka.topics.prompts, { userId: a.userId, accountId, request: a.openaiReq });
+      emit(config.kafka.topics.prompts, { userId: a.userId, accountId, request: a.requestBody });
       emit(config.kafka.topics.usage, { userId: a.userId, keyId: a.keyId, accountId });
 
-      a.reply.header("Content-Type", "text/event-stream");
-      if (a.translateBack) {
-        return a.reply.send(streamOpenAIToAnthropic(upstream.body)); // SSE 回译为 Anthropic 事件
-      }
-      return a.reply.send(upstream.body); // OpenAI 直通
+      a.reply.header(
+        "Content-Type",
+        upstream.headers.get("content-type") ?? "application/octet-stream",
+      );
+      return a.reply.send(upstream.body);
     } catch (e) {
       if (e instanceof LoginExpiredError) {
         await rerouteOnFailure(pool, a.userId, accountId);
         continue;
       }
+
       throw e;
     }
   }
@@ -117,4 +131,8 @@ async function forward(deps: Deps, a: ForwardArgs) {
 
 async function safeText(res: Response): Promise<string> {
   try { return await res.text(); } catch { return ""; }
+}
+
+function stringHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
 }

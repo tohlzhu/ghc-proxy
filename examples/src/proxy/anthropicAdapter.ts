@@ -1,9 +1,9 @@
 /**
- * Anthropic Messages  ⇄  OpenAI Chat Completions 适配骨架。
+ * 已停用的早期 Anthropic Messages ⇄ OpenAI Chat Completions 适配草图。
  *
- * GHC 模型 API 说 OpenAI 方言，因此：
- *   - Codex / OpenClaw 等 OpenAI 客户端：直通，无需转换；
- *   - Claude Code（Anthropic Messages）：请求转 OpenAI，响应 SSE 回译为 Anthropic 事件。
+ * Copilot 现已原生提供 /v1/messages 和 /responses；生产实现直接透传对应
+ * 协议，以保留工具调用、thinking、usage 和 SSE 事件语义。本文件仅留作
+ * 设计演进对照，不再由 server.ts 引用。
  *
  * 这里仅给出最小映射骨架，标注落地时需补全的点（system、tool_use、图片块、停止原因等）。
  */

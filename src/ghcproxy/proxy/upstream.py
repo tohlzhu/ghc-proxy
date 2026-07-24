@@ -35,9 +35,16 @@ from ghcproxy.credential.token_service import (
 )
 from ghcproxy.proxy.forwarder import UpstreamResult
 
-# Request headers from the client we must NOT forward upstream.
-_STRIP = {"host", "authorization", "content-length", "connection",
-          "accept-encoding", "x-initiator", "copilot-integration-id"}
+# Client headers that are safe and necessary to carry across the trust boundary.
+_CLIENT_HEADER_ALLOWLIST = {
+    "accept",
+    "anthropic-beta",
+    "anthropic-version",
+    "content-encoding",
+    "traceparent",
+    "tracestate",
+}
+_SUPPORTED_CONTENT_ENCODINGS = {"gzip", "deflate", "br", "zstd"}
 
 # Synthetic upstream responses for bearer-resolution failures.
 _AUTH_EXPIRED = (401, b'{"error":{"message":"login expired","type":"auth"}}')
@@ -66,9 +73,19 @@ class HttpxUpstream:
             self._cfg, bearer, anthropic=anthropic,
             initiator=derive_initiator(body or b""),
             vision=has_vision_content(body or b""))
-        # carry through a few innocuous client headers (e.g. accept) but never auth
+        # Never forward proxy credentials or arbitrary client metadata upstream.
         for k, v in (client_headers or {}).items():
-            if k.lower() not in _STRIP and k.lower() not in {h.lower() for h in headers}:
+            lower = k.lower()
+            if lower not in _CLIENT_HEADER_ALLOWLIST:
+                continue
+            if lower.startswith("anthropic-") and not anthropic:
+                continue
+            if (lower == "content-encoding"
+                    and v.strip().lower() not in _SUPPORTED_CONTENT_ENCODINGS):
+                continue
+            if lower == "anthropic-version" and anthropic:
+                headers["anthropic-version"] = v
+            elif lower not in {h.lower() for h in headers}:
                 headers[k] = v
         return headers
 
