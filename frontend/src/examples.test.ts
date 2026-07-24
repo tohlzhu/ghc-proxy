@@ -147,7 +147,8 @@ describe("buildExamples", () => {
       .find((s) => s.code.includes("ANTHROPIC_BASE_URL"));
     expect(cc, "missing claude code config snippet").toBeTruthy();
     expect(cc!.code).toContain(`ANTHROPIC_BASE_URL=${opts.baseUrl}`);
-    expect(cc!.code).toContain("ANTHROPIC_API_KEY=");
+    expect(cc!.code).toContain(`ANTHROPIC_AUTH_TOKEN=${opts.apiKey}`);
+    expect(cc!.code).toContain("unset ANTHROPIC_API_KEY");
     expect(cc!.code).toContain("claude-opus-4.8");
   });
 

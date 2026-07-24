@@ -89,6 +89,63 @@ async def test_send_sets_vision_header_when_image_present(captured):
     await client.aclose()
 
 
+async def test_send_does_not_forward_proxy_credentials_or_arbitrary_headers(captured):
+    ts = FakeTokenService()
+    client = _client_capturing(captured)
+    up = HttpxUpstream(UpstreamConfig(), client, token_service=ts)
+    await up.send(
+        account=Acct(), path="/v1/messages", method="POST",
+        headers={
+            "x-api-key": "ghcp_proxy_secret",
+            "x-client-private": "do-not-forward",
+            "accept": "text/event-stream",
+            "anthropic-beta": "token-counting-2024-11-01",
+        },
+        body=b'{"messages":[]}', anthropic=True)
+    assert "x-api-key" not in captured["headers"]
+    assert "x-client-private" not in captured["headers"]
+    assert captured["headers"]["accept"] == "text/event-stream"
+    assert captured["headers"]["anthropic-beta"] == "token-counting-2024-11-01"
+    await client.aclose()
+
+
+async def test_openai_request_does_not_forward_anthropic_headers(captured):
+    ts = FakeTokenService()
+    client = _client_capturing(captured)
+    up = HttpxUpstream(UpstreamConfig(), client, token_service=ts)
+    await up.send(
+        account=Acct(), path="/responses", method="POST",
+        headers={"anthropic-beta": "token-counting-2024-11-01"},
+        body=b'{"input":"hi"}', anthropic=False)
+    assert "anthropic-beta" not in captured["headers"]
+    assert "anthropic-version" not in captured["headers"]
+    await client.aclose()
+
+
+async def test_codex_request_preserves_supported_content_encoding(captured):
+    ts = FakeTokenService()
+    client = _client_capturing(captured)
+    up = HttpxUpstream(UpstreamConfig(), client, token_service=ts)
+    await up.send(
+        account=Acct(), path="/responses", method="POST",
+        headers={"content-encoding": "zstd"},
+        body=b"compressed-request-bytes", anthropic=False)
+    assert captured["headers"]["content-encoding"] == "zstd"
+    await client.aclose()
+
+
+async def test_request_drops_unknown_content_encoding(captured):
+    ts = FakeTokenService()
+    client = _client_capturing(captured)
+    up = HttpxUpstream(UpstreamConfig(), client, token_service=ts)
+    await up.send(
+        account=Acct(), path="/responses", method="POST",
+        headers={"content-encoding": "custom"},
+        body=b"request-bytes", anthropic=False)
+    assert "content-encoding" not in captured["headers"]
+    await client.aclose()
+
+
 async def test_send_invalidates_token_cache_on_401(captured):
     # A 401 means the resolved bearer is dead — drop it so the rebind/retry
     # re-resolves rather than reusing a stale token B.

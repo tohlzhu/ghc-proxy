@@ -21,8 +21,8 @@
 | `src/credential/tokenExchange.ts` | `gho_` 直连 / `ghu_` 换取短效 Copilot token + Redis 缓存。 |
 | `src/credential/refresher.ts` | 主动刷新 worker；登录失效则隔离账号。 |
 | `src/router/binding.ts` | 1:1 粘性绑定与空闲账号原子分配（`FOR UPDATE SKIP LOCKED` + 双 UNIQUE）。 |
-| `src/proxy/server.ts` | 代理入口骨架：鉴权 → 路由 → 转发 → 失败改路由重试。 |
-| `src/proxy/anthropicAdapter.ts` | Anthropic Messages ⇄ OpenAI 转换骨架（含 SSE 回译）。 |
+| `src/proxy/server.ts` | 代理入口骨架：鉴权 → 原生协议直通 → 路由 → 失败改路由重试。 |
+| `src/proxy/anthropicAdapter.ts` | 已停用的早期协议转换草图；当前实现不使用。 |
 | `db/schema.sql` | PostgreSQL DDL。 |
 | `config/ghc-proxy.example.yaml` | 运行配置示例 + 白名单域名。 |
 | `docker/docker-compose.yaml` | 本地 PG / Redis / Kafka 依赖。 |

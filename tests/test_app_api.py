@@ -4,6 +4,8 @@ Exercises the real app wiring (auth -> bind -> forward -> response, usage
 emit) with an in-memory repo/cache/sink and a fake upstream, so no Postgres/
 Redis/Kafka or network is required.
 """
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -67,11 +69,17 @@ class FakeStreamResp:
 class FakeUpstream:
     def __init__(self):
         self.resp = (200, b'{"model":"gpt-4o","usage":{"prompt_tokens":5,"completion_tokens":2}}')
+        self.resp_headers = {"content-type": "application/json"}
+        self.send_calls = []
         self.stream_by_account = {}
         self.stream_calls = []
 
     async def send(self, *, account, path, method, headers, body, anthropic):
-        return UpstreamResult(status=self.resp[0], headers={"content-type": "application/json"},
+        self.send_calls.append({
+            "account": account.id, "path": path, "method": method,
+            "headers": headers, "body": body, "anthropic": anthropic,
+        })
+        return UpstreamResult(status=self.resp[0], headers=self.resp_headers,
                               body=self.resp[1])
 
     def stream(self, *, account, path, method, headers, body, anthropic):
@@ -338,3 +346,94 @@ def test_anthropic_via_x_api_key_header():
                     json={"model": "claude-sonnet-4.5", "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200
     assert ctx.sink.usage_events[0]["completion_tokens"] == 3
+
+
+def test_anthropic_request_is_normalized_without_rewriting_messages():
+    ctx, repo = _make()
+    repo.add_account("acc1", status="idle")
+    key = _seed_user_key(repo)
+    client = TestClient(create_app(ctx))
+    messages = [{"role": "user", "content": "keep me"}]
+    r = client.post(
+        "/v1/messages",
+        headers={
+            "x-api-key": key,
+            "anthropic-beta": (
+                "claude-code-20250219,interleaved-thinking-2025-05-14"),
+        },
+        json={
+            "model": "claude-opus-4-8-20260415",
+            "max_tokens": 256,
+            "messages": messages,
+        })
+    assert r.status_code == 200
+    call = ctx.upstream.send_calls[0]
+    assert json.loads(call["body"])["model"] == "claude-opus-4.8"
+    assert json.loads(call["body"])["messages"] == messages
+    assert call["headers"]["anthropic-beta"] == "interleaved-thinking-2025-05-14"
+
+
+def test_count_tokens_is_native_anthropic_passthrough():
+    ctx, repo = _make()
+    repo.add_account("acc1", status="idle")
+    ctx.upstream.resp = (200, b'{"input_tokens":42}')
+    key = _seed_user_key(repo)
+    client = TestClient(create_app(ctx))
+    r = client.post(
+        "/v1/messages/count_tokens",
+        headers={"x-api-key": key},
+        json={
+            "model": "claude-sonnet-4-6",
+            "messages": [{"role": "user", "content": "count me"}],
+        })
+    assert r.status_code == 200
+    assert r.json() == {"input_tokens": 42}
+    call = ctx.upstream.send_calls[0]
+    assert call["path"] == "/v1/messages/count_tokens"
+    assert json.loads(call["body"])["model"] == "claude-sonnet-4.6"
+    assert "token-counting-2024-11-01" in call["headers"]["anthropic-beta"]
+
+
+def test_buffered_response_preserves_safe_retry_headers_only():
+    ctx, repo = _make()
+    repo.add_account("acc1", status="idle")
+    ctx.upstream.resp_headers = {
+        "content-type": "application/json",
+        "retry-after": "7",
+        "x-copilot-service-request-id": "req-123",
+        "set-cookie": "must-not-pass=1",
+    }
+    key = _seed_user_key(repo)
+    client = TestClient(create_app(ctx))
+    r = client.post(
+        "/v1/responses",
+        headers={"x-api-key": key},
+        json={"model": "gpt-5.5", "input": "hi"})
+    assert r.headers["retry-after"] == "7"
+    assert r.headers["x-copilot-service-request-id"] == "req-123"
+    assert "set-cookie" not in r.headers
+
+
+def test_anthropic_stream_removes_openai_done_frame():
+    ctx, repo = _make()
+    repo.add_account("acc1", status="idle")
+    ctx.upstream.stream_by_account["acc1"] = FakeStreamResp(chunks=[
+        b'event: message_start\ndata: {"type":"message_start"}\n\n',
+        b"data: [DO",
+        b"NE]\n\n",
+        b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ])
+    key = _seed_user_key(repo)
+    client = TestClient(create_app(ctx))
+    r = client.post(
+        "/v1/messages",
+        headers={"x-api-key": key},
+        json={
+            "model": "claude-opus-4.8",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+        })
+    assert r.status_code == 200
+    assert b"message_start" in r.content
+    assert b"message_stop" in r.content
+    assert b"[DONE]" not in r.content

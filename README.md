@@ -20,7 +20,7 @@ tenant IDs, credentials, tokens, or customer data.
   exchanged editor credentials; transient or ambiguous authorization failures
   do not quarantine accounts.
 - **Protocol compatibility:** supports OpenAI chat/responses and Anthropic
-  Messages, including streaming.
+  Messages, including streaming and native Anthropic token counting.
 - **Operator console:** administer users, keys, backend accounts, bindings,
   usage rollups, Device Flow re-login, and client examples.
 
@@ -60,6 +60,23 @@ the `ADMIN_TOKEN` value.
    backend account to bind. Creation returns the proxy key exactly once.
 3. Configure a supported client with the proxy URL and the issued proxy key.
 
+### Harness compatibility
+
+Claude Code requests are forwarded to Copilot's native Anthropic Messages API;
+Codex requests are forwarded to Copilot's native OpenAI Responses API. The
+proxy does not translate either protocol or rewrite conversation history.
+
+For Claude Code, the compatibility layer only:
+
+- maps known dated/dashed Claude model aliases to Copilot's canonical IDs;
+- removes unsupported `cache_control.scope` while preserving cache controls;
+- forwards only Copilot-supported Anthropic beta values;
+- removes an OpenAI-style terminal `data: [DONE]` frame from Anthropic streams;
+- exposes native `POST /v1/messages/count_tokens`.
+
+Codex uses `POST /v1/responses` byte-for-byte. `/v1/responses/compact` is not
+advertised because it has not been confirmed on the Copilot model endpoint.
+
 ### API examples
 
 Create a backend account:
@@ -92,6 +109,18 @@ curl http://localhost:8080/v1/responses \
 The console's **Client Examples** page has copyable and browser-testable
 examples for GPT-5.6 Luna/Sol/Terra, Claude Sonnet 5, and the other supported
 models.
+
+For Claude Code, set `ANTHROPIC_AUTH_TOKEN` to the proxy key and leave
+`ANTHROPIC_API_KEY` unset so a custom `ANTHROPIC_BASE_URL` uses bearer
+authentication:
+
+```bash
+export ANTHROPIC_BASE_URL=http://localhost:8080
+export ANTHROPIC_AUTH_TOKEN=ghcp_YOUR_KEY
+unset ANTHROPIC_API_KEY
+export ANTHROPIC_MODEL=claude-opus-4.8
+claude
+```
 
 For a local smoke test, export a placeholder-replaced proxy key and run:
 

@@ -114,6 +114,7 @@ refresher 的每个 tick 先经 `CopilotTokenService` 解析账号的模型 API 
 POST {api_base}/chat/completions      # OpenAI 风格（GPT 与 Claude 均可）
 POST {api_base}/responses             # Responses API（Codex 等）
 POST {api_base}/v1/messages           # Anthropic Messages（Claude Code 原生）
+POST {api_base}/v1/messages/count_tokens # Anthropic 原生 token 计数
 GET  {api_base}/models                # 模型列表（实测 38 个：gpt-5.x / gpt-4o / claude-opus-4.x / sonnet / haiku）
 
 # 静态身份头（全部可配，见 UpstreamConfig）
@@ -128,7 +129,7 @@ anthropic-version: 2023-06-01            # 仅 /v1/messages 需要
 
 # 每请求派生头（src/ghcproxy/credential/headers.py）
 X-Request-Id: <每请求唯一 UUID>           # 实测不影响 cache key
-X-Initiator: user | agent                # 含 assistant/tool 角色→agent，否则 user
+X-Initiator: user | agent                # 最新输入为工具结果/assistant→agent；普通用户新一轮→user
 Copilot-Vision-Request: true             # 仅当消息含图片（OpenAI image_url / Anthropic image 块）
 ```
 
@@ -138,6 +139,20 @@ Copilot-Vision-Request: true             # 仅当消息含图片（OpenAI image_
 > - 取值随客户端版本演进，故在 `src/ghcproxy/common/config.py` 的 `UpstreamConfig` 中全部可调。`api_base` 按账号套餐而定（企业版 `api.enterprise.githubcopilot.com`）。
 >
 > **实测 cache 验证**：>3500 token 共享前缀连发两次，第二次 `usage.prompt_tokens_details.cached_tokens` ≈ 3456，证明上述 header 组合下 prompt cache 正常命中。
+
+#### Harness 协议兼容边界
+
+- **Claude Code**：`/v1/messages` 与 `/v1/messages/count_tokens` 原生直通，不做
+  Anthropic↔OpenAI 转换。兼容层仅规范化已知 Claude 模型别名、删除
+  `cache_control.scope`、过滤 Copilot 已支持的 Anthropic beta，并按完整 SSE
+  frame 删除 Anthropic 流中多余的 OpenAI `[DONE]` 终止帧；不会删除工具、
+  合并 `tool_result`、插入继续提示或改写历史消息。
+- **Codex**：`/v1/responses` 原生直通，保留 Responses 请求、工具调用与
+  `response.*` SSE 语义。由于当前 Copilot 模型端点未确认支持
+  `/responses/compact`，代理不提供猜测性的 compact 路由或协议转换。
+- 入站代理凭证（`Authorization` / `x-api-key`）绝不转发给 Copilot；上游仅
+  接收代理解析出的账户 bearer 与安全协议头。响应仅回传安全的请求 ID、
+  rate-limit 和 `Retry-After` 等 Harness 重试所需 header。
 
 ### 2.6 需加入防火墙/代理白名单的域名
 

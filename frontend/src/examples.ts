@@ -147,11 +147,14 @@ function codexConfig(base: string): string {
 
 function claudeCodeConfig(base: string, key: string): string {
   // Claude Code is pointed at the proxy via environment variables; it speaks
-  // the Anthropic dialect against /v1/messages.
+  // the Anthropic dialect against /v1/messages. For a third-party base URL,
+  // ANTHROPIC_AUTH_TOKEN selects bearer auth; do not leave an official
+  // ANTHROPIC_API_KEY set in the environment.
   return [
     `# Claude Code — point it at the proxy (Anthropic dialect)`,
     `export ANTHROPIC_BASE_URL=${base}`,
-    `export ANTHROPIC_API_KEY=${key}`,
+    `export ANTHROPIC_AUTH_TOKEN=${key}`,
+    `unset ANTHROPIC_API_KEY`,
     `export ANTHROPIC_MODEL=claude-opus-4.8`,
     ``,
     `claude`,
@@ -209,7 +212,8 @@ export function buildExamples(opts: ExampleOptions): ExampleGroup[] {
       title: "Configure Claude Code",
       description:
         "Claude Code is pointed at the proxy via environment variables and " +
-        "speaks the Anthropic dialect. Example pins claude-opus-4.8.",
+        "speaks the native Anthropic dialect. The custom endpoint uses " +
+        "ANTHROPIC_AUTH_TOKEN; the example pins claude-opus-4.8.",
       snippets: [
         {
           id: "config-claude-code",

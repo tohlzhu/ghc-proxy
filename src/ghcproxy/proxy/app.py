@@ -7,6 +7,7 @@ Routes:
 * ``POST /v1/chat/completions``          — OpenAI dialect (GPT + Claude)
 * ``POST /v1/responses``                 — OpenAI Responses (Codex)
 * ``POST /v1/messages``                  — Anthropic dialect (Claude Code)
+* ``POST /v1/messages/count_tokens``     — Anthropic native token counting
 * ``/admin/*``                           — operator API (see admin.py)
 
 Per request: authenticate the proxy key -> resolve user -> 1:1 bind to an
@@ -27,6 +28,7 @@ from ghcproxy.common.keys import hash_api_key
 from ghcproxy.credential.client import is_login_expired
 from ghcproxy.observability import metrics
 from ghcproxy.proxy.auth import InvalidAuth, extract_proxy_key
+from ghcproxy.proxy.compat import filter_anthropic_sse, prepare_anthropic_request
 from ghcproxy.proxy.usage import UsageAccumulator, usage_from_json
 from ghcproxy.router.binding import NoAccountAvailable
 
@@ -94,6 +96,12 @@ def create_app(ctx) -> FastAPI:
     async def messages(request: Request):
         return await _maybe_stream(request, "/v1/messages", anthropic=True)
 
+    @app.post("/v1/messages/count_tokens")
+    async def count_message_tokens(request: Request):
+        return await _buffered(
+            request, path="/v1/messages/count_tokens", method="POST",
+            anthropic=True, token_counting=True)
+
     # ---- core handlers --------------------------------------------------
     async def _authn_or_error(request: Request):
         try:
@@ -102,17 +110,24 @@ def create_app(ctx) -> FastAPI:
             return None, JSONResponse({"error": {"message": str(e), "type": "auth"}},
                                       status_code=401)
 
-    async def _buffered(request: Request, *, path: str, method: str, anthropic: bool):
+    async def _buffered(
+        request: Request, *, path: str, method: str, anthropic: bool,
+        token_counting: bool = False,
+    ):
         user_id, err = await _authn_or_error(request)
         if err:
             return err
         body = await request.body()
+        request_headers = dict(request.headers)
+        if anthropic:
+            body, request_headers = prepare_anthropic_request(
+                body, request_headers, token_counting=token_counting)
         protocol = "anthropic" if anthropic else "openai"
         started = time.perf_counter()
         try:
             result = await ctx.forwarder.handle(
                 user_id, path=path, method=method,
-                headers=dict(request.headers), body=body, anthropic=anthropic)
+                headers=request_headers, body=body, anthropic=anthropic)
         except NoAccountAvailable:
             metrics.NO_ACCOUNT.inc()
             return JSONResponse(
@@ -124,8 +139,10 @@ def create_app(ctx) -> FastAPI:
             metrics.REBINDS.inc()
         await _emit_usage(user_id, result.account_id,
                           usage_from_json(_safe_json(result.body)), body, result.body)
-        return Response(content=result.body, status_code=result.status,
-                        media_type=result.headers.get("content-type", "application/json"))
+        return Response(
+            content=result.body, status_code=result.status,
+            media_type=result.headers.get("content-type", "application/json"),
+            headers=_safe_response_headers(result.headers))
 
     async def _maybe_stream(request: Request, upstream_path: str, *, anthropic: bool):
         user_id, err = await _authn_or_error(request)
@@ -150,7 +167,11 @@ def create_app(ctx) -> FastAPI:
                 {"error": {"message": "no backend account available", "type": "capacity"}},
                 status_code=503, headers={"Retry-After": "30"})
         account = await ctx.repo.get_account(binding.account_id)
-        cm, resp = await _open_stream(account, request, upstream_path, body, anthropic)
+        request_headers = dict(request.headers)
+        if anthropic:
+            body, request_headers = prepare_anthropic_request(body, request_headers)
+        cm, resp = await _open_stream(
+            account, request_headers, upstream_path, body, anthropic)
         account_id = binding.account_id
         rebound = False
 
@@ -165,7 +186,8 @@ def create_app(ctx) -> FastAPI:
                         {"error": {"message": "no backend account available", "type": "capacity"}},
                         status_code=503, headers={"Retry-After": "30"})
                 account = await ctx.repo.get_account(new_binding.account_id)
-                cm, resp = await _open_stream(account, request, upstream_path, body, anthropic)
+                cm, resp = await _open_stream(
+                    account, request_headers, upstream_path, body, anthropic)
                 account_id = new_binding.account_id
                 rebound = True
                 retry_auth_error_body = await _read_auth_error_body(resp, cm)
@@ -177,11 +199,14 @@ def create_app(ctx) -> FastAPI:
                     metrics.REBINDS.inc()
                     return Response(
                         content=retry_auth_error_body, status_code=resp.status_code,
-                        media_type=resp.headers.get("content-type", "application/json"))
+                        media_type=resp.headers.get("content-type", "application/json"),
+                        headers=_safe_response_headers(resp.headers))
             else:
                 metrics.REQUESTS.labels(protocol, metrics.status_class(resp.status_code)).inc()
-                return Response(content=auth_error_body, status_code=resp.status_code,
-                                media_type=resp.headers.get("content-type", "application/json"))
+                return Response(
+                    content=auth_error_body, status_code=resp.status_code,
+                    media_type=resp.headers.get("content-type", "application/json"),
+                    headers=_safe_response_headers(resp.headers))
 
         metrics.REQUESTS.labels(protocol, metrics.status_class(resp.status_code)).inc()
         if rebound:
@@ -191,7 +216,10 @@ def create_app(ctx) -> FastAPI:
         async def gen():
             acc = UsageAccumulator()
             try:
-                async for chunk in resp.aiter_bytes():
+                chunks = resp.aiter_bytes()
+                if anthropic:
+                    chunks = filter_anthropic_sse(chunks)
+                async for chunk in chunks:
                     for line in chunk.split(b"\n"):
                         acc.observe_sse(line)
                     yield chunk
@@ -199,13 +227,14 @@ def create_app(ctx) -> FastAPI:
             finally:
                 await cm.__aexit__(None, None, None)
 
-        return StreamingResponse(gen(), media_type=media_type,
-                                 status_code=resp.status_code)
+        return StreamingResponse(
+            gen(), media_type=media_type, status_code=resp.status_code,
+            headers=_safe_response_headers(resp.headers))
 
-    async def _open_stream(account, request, upstream_path, body, anthropic):
+    async def _open_stream(account, request_headers, upstream_path, body, anthropic):
         cm = ctx.upstream.stream(
             account=account, path=upstream_path, method="POST",
-            headers=dict(request.headers), body=body, anthropic=anthropic)
+            headers=request_headers, body=body, anthropic=anthropic)
         resp = await cm.__aenter__()
         return cm, resp
 
@@ -285,3 +314,13 @@ def _wants_stream(body: bytes) -> bool:
         return bool(json.loads(body).get("stream"))
     except Exception:
         return False
+
+
+def _safe_response_headers(headers: dict) -> dict[str, str]:
+    exact = {"retry-after", "request-id", "x-request-id",
+             "x-copilot-service-request-id", "x-should-retry"}
+    prefixes = ("x-ratelimit-", "anthropic-ratelimit-")
+    return {
+        key: value for key, value in headers.items()
+        if key.lower() in exact or key.lower().startswith(prefixes)
+    }
